@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Berber ekranı</title>
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0 auto;max-width:760px;padding:0 16px 40px;background:#f4f1ec;color:#23201c;font:16px/1.45 system-ui,sans-serif}
+h1{font-size:22px;margin:18px 0 10px}h2{font-size:18px;margin:26px 0 8px}
+button,input,select,textarea{font:inherit;border-radius:9px;border:1px solid #bdb6ab;padding:9px 12px;background:#fff;color:inherit;max-width:100%}
+button{cursor:pointer}button:disabled{opacity:.55;cursor:default}.ana{background:#1f3a3d;color:#fff;border-color:#1f3a3d}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;position:sticky;top:0;background:#f4f1ec;padding:10px 0;z-index:1}
+nav button{padding:10px 2px}nav button[aria-current=page]{background:#1f3a3d;color:#fff;border-color:#1f3a3d}
+.sira{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.kart{background:#fff;border-radius:10px;padding:12px 13px;margin-top:8px}.kart b{overflow-wrap:anywhere}
+.bekler{border-left:5px solid #c98a1b}.gelmedi b{text-decoration:line-through}
+.toplam{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
+#kutular{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:8px;margin-top:12px}
+#kutular button{min-height:62px;text-align:left;line-height:1.25;overflow:hidden;opacity:1}
+#kutular small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#kutular .dolu{background:#5b5650;color:#fff;border-color:#5b5650}#kutular .randevu{background:#cfe6dc;border-color:#5f9c86}
+#kutular .bos.gecti{color:#6f6860;background:transparent}#kutular .bekliyor{background:#f7e3bd;border-color:#c98a1b}
+form{display:grid;gap:10px;background:#fff;border-radius:10px;padding:13px;margin-top:10px}
+form label{display:grid;gap:4px}.secim{display:flex;flex-wrap:wrap;gap:6px 14px}.secim label{display:flex;gap:6px;align-items:center}
+.ikili{display:grid;grid-template-columns:1fr 1fr;gap:10px}form input:not([type=checkbox]),form select,textarea{width:100%}
+.ayar{display:grid;grid-template-columns:1fr 1fr;gap:8px;background:#fff;border-radius:10px;padding:12px;margin-top:8px;align-items:center}
+.ayar .tam{grid-column:1/-1}.ayar input:not([type=checkbox]){width:100%}.ayar label span{display:block}
+#mesaj{position:fixed;bottom:16px;left:16px;right:16px;max-width:728px;margin:auto;z-index:2;background:#23201c;color:#fff;border-radius:9px;padding:10px 13px}#mesaj.hata{background:#8a2f1d}
+.soluk{color:#6b645a}
+@media(min-width:620px){.ayar.hizmet{grid-template-columns:2fr 1fr 1fr}.ayar.saat{grid-template-columns:120px 1fr 1fr auto auto}.ayar.saat .tam{grid-column:auto}}
+</style></head><body>
+<nav aria-label="Bölümler"><button data-bolum="bugun">Bugün</button><button data-bolum="takvim">Takvim</button><button data-bolum="musteri">Müşteriler</button><button data-bolum="ayar">Ayarlar</button></nav>
+<div id="mesaj" role="status" hidden></div>
+
+<section id="bugun">
+<h1 id="bugunBaslik">Bugün</h1>
+<div class="toplam">Günün toplamı: <span id="toplam">0</span> TL</div>
+<div class="sira"><button class="ana" id="kapiAc">Kapıdan gelen ekle</button><button id="elleAc">Randevu ekle</button></div>
+<form id="ekle" hidden><b id="ekleBaslik"></b>
+<label id="ekleBerberSatir">Berber<select id="ekleBerber"></select></label>
+<div><div>Hizmet</div><div class="secim" id="ekleHizmet"></div></div>
+<div class="ikili" id="ekleZaman"><label>Gün<input type="date" id="ekleTarih"></label><label>Saat<input type="time" id="ekleSaat" step="300"></label></div>
+<label><span id="ekleAdYazi"></span><input id="ekleAd" maxlength="40" autocomplete="off" list="adlar"></label><datalist id="adlar"></datalist>
+<label>Telefon (isteğe bağlı)<input id="ekleTel" type="tel" autocomplete="off"></label>
+<div class="sira"><button class="ana">Kaydet</button><button type="button" id="ekleKapat">Vazgeç</button></div></form>
+<div id="bekleyenAlan"><h2>Onayınızı bekleyenler</h2><div id="bekleyen"></div></div>
+<h2>Bugünün randevuları</h2><div id="liste"></div>
+<div id="beklemeAlan"><h2>Bekleme listesi</h2><div id="bekleme"></div></div>
+</section>
+
+<section id="takvim" hidden>
+<h1>Takvim</h1>
+<div class="sira"><select id="berber" aria-label="Berber"></select><button id="onceki" aria-label="Önceki gün">‹</button><input type="date" id="tarih" aria-label="Gün"><button id="sonraki" aria-label="Sonraki gün">›</button></div>
+<div class="sira"><button id="kapat">Günü kapat</button><button id="ac">Günü aç</button></div>
+<p class="soluk">Boş bir saate dokununca dolu olur, bot o saati önermez. Yeniden dokununca açılır.</p>
+<div id="kutular"></div>
+<h2>Bu günün randevuları</h2><div id="gunListe"></div>
+</section>
+
+<section id="musteri" hidden>
+<h1>Müşteriler</h1>
+<input id="ara" type="search" placeholder="Ad veya telefon ara" aria-label="Müşteri ara" style="width:100%">
+<div id="musteriler"></div>
+<div id="engelBolum"></div>
+</section>
+
+<section id="ayar" hidden>
+<h1>Ayarlar</h1>
+<label class="kart" style="display:flex;gap:10px"><input type="checkbox" id="onceSor"><span><b>Önce bana sor</b><br><span class="soluk">Açıkken her randevu siz onaylayınca kesinleşir. Çalışma saatlerinde bir saat içinde yanıt vermezseniz istek kapanır.</span></span></label>
+<h2>Dükkân</h2><form id="dukkan"><label>Dükkân adı<input id="dAd" required maxlength="60"></label><label>İletişim (bot, bilemediği soruda müşteriye bunu verir)<input id="dIletisim" maxlength="120"></label><button>Kaydet</button></form>
+<div id="bilgiBolum" hidden><h2>Müşteri soruları</h2><p class="soluk" style="margin:0">Bot bu soruları sizin yazdığınız cevapla yanıtlar. Boş bıraktıklarınızda müşteriye iletişim bilginizi verir.</p>
+<form id="bilgiler"><div id="bilgiListe" style="display:grid;gap:12px"></div><div class="sira"><button type="button" id="bilgiEkle">Soru ekle</button></div>
+<label for="ekBilgi" style="margin-top:8px"><b>Eklemek istediğiniz ek bilgiler</b></label><p class="soluk" style="margin:0">Her satıra bir bilgi yazın. Müşteri sorarsa bot o satırı aynen söyler. Fiyat ve çalışma saatlerini aşağıdaki bölümlerden değiştirin.</p>
+<textarea id="ekBilgi" rows="6" placeholder="Örnek:&#10;Wi-Fi var, şifreyi dükkânda öğrenebilirsiniz.&#10;Bekleyenlere çay ve kahve ikram ediyoruz."></textarea><div class="sira"><button class="ana">Cevapları kaydet</button></div></form></div>
+<h2>Telegram</h2><div class="kart" id="telegram"></div>
+<h2>Berberler</h2><div id="berberler"></div>
+<h2>Hizmetler</h2><div id="hizmetler"></div>
+<h2>Çalışma saatleri</h2><select id="calismaBerber" aria-label="Çalışma saatleri için berber"></select><div id="calisma"></div>
+<h2>Şifre</h2><form id="sifre"><label>Şu anki şifre<input type="password" id="sEski" required autocomplete="current-password"></label><label>Yeni şifre<input type="password" id="sYeni" required minlength="8" autocomplete="new-password"></label><div class="sira"><button>Şifreyi değiştir</button><button type="button" id="cikis">Çıkış yap</button></div></form>
+</section>
+<script>
+const $=i=>document.getElementById(i),GUN=['Pazartesi','Salı','Çarşamba','Perşembe','Cuma','Cumartesi','Pazar'];
+const iki=n=>String(n).padStart(2,'0'),iso=t=>`${t.getFullYear()}-${iki(t.getMonth()+1)}-${iki(t.getDate())}`;
+const gunden=s=>{const[y,a,g]=s.split('-').map(Number);return new Date(y,a-1,g)};
+const gunYaz=s=>gunden(s.slice(0,10)).toLocaleDateString('tr-TR',{day:'numeric',month:'long',weekday:'long'});
+const yap=(tur,o={},...c)=>{const{aria,...d}=o,e=Object.assign(document.createElement(tur),d);if(aria)e.setAttribute('aria-label',aria);e.append(...c.filter(x=>x!=null));return e};
+const dugme=(yazi,is,sinif='')=>yap('button',{type:'button',className:sinif,onclick:is},yazi);
+let bolum='bugun',veri=null,izler={},mesajSayaci,ekleTur='kapi',kisiler=[];
+
+async function iste(ad,govde){
+  const y=await fetch('/api/'+ad,govde&&{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(govde)});
+  if(y.status===401){location.reload();throw new Error('Oturum kapandı.')}
+  const v=await y.json();if(!y.ok)throw new Error(v.hata);return v}
+function soyle(metin,hata){clearTimeout(mesajSayaci);const m=$('mesaj');m.textContent=metin;m.className=hata?'hata':'';m.hidden=!metin;mesajSayaci=setTimeout(()=>m.hidden=true,hata?8000:4000)}
+async function dene(is,tamam){try{const s=await is();if(s&&s.tamam===false)soyle('Bu randevu az önce değişmiş.',true);else if(tamam)soyle(tamam);return true}
+  catch(e){soyle(e instanceof TypeError?'Bağlantı kurulamadı.':e.message,true);return false}}
+// Ekran yalnızca veri değişince yeniden çizilir; açık menü ve odak bozulmaz
+const degisti=(ad,v)=>{const iz=JSON.stringify(v);if(izler[ad]===iz)return false;izler[ad]=iz;return true};
+const tek=()=>veri&&veri.berberler.length<2;
+
+function randevuKarti(r,bekler){
+  const d=yap('div',{className:'sira'}),is=(ad,g,t)=>dene(async()=>{const s=await iste('panel/'+ad,g);await yenile();return s},t);
+  if(bekler){d.append(dugme('Onayla',()=>is('karar',{id:r.id,onay:true},'Randevu onaylandı. Müşteriye sohbetten yazılacak.'),'ana'),
+    dugme('Reddet',()=>is('karar',{id:r.id,onay:false},'İstek reddedildi. Müşteriye sohbetten yazılacak.')))}
+  else{
+    if(r.baslangic.slice(0,10)<=iso(new Date())){
+      if(r.durum==='aktif')d.append(dugme('Geldi',()=>is('durum',{id:r.id,durum:'tamam'})),dugme('Gelmedi',()=>is('durum',{id:r.id,durum:'gelmedi'})));
+      else d.append(dugme('İşareti geri al',()=>is('durum',{id:r.id,durum:'aktif'})))}
+    if(r.durum==='aktif')d.append(dugme('İptal et',()=>confirm(`${r.ad}, ${r.baslangic.slice(11)} randevusu iptal edilsin mi?`)&&is('iptal',{id:r.id},r.kaynak==='bot'?'İptal edildi. Müşteriye sohbetten yazılacak.':'İptal edildi. Bu müşteriye sizin haber vermeniz gerekiyor.')))}
+  return yap('div',{className:'kart '+(bekler?'bekler':r.durum)},
+    yap('b',{},`${bekler?gunYaz(r.baslangic)+' ':''}${r.baslangic.slice(11)}-${r.bitis.slice(11)} ${r.ad}`),
+    yap('div',{className:'soluk'},[r.hizmetler,r.fiyat+' TL',tek()?'':r.berber_adi,r.telefon,r.kaynak==='kapi'?'kapıdan':'',{tamam:'geldi',gelmedi:'gelmedi'}[r.durum]].filter(Boolean).join(', ')),
+    bekler&&r.eski?yap('div',{},`Değişiklik isteği. Şu anki randevusu: ${gunYaz(r.eski_baslangic)} ${r.eski_baslangic.slice(11)}`):null,d)}
+const listele=(kap,l,bos,bekler)=>kap.replaceChildren(...(l.length?l.map(r=>randevuKarti(r,bekler)):[bos]));
+function secenekler(s,l){const eski=s.value;s.replaceChildren(...l.map(u=>yap('option',{value:u.id},u.ad)));if(l.some(u=>String(u.id)===eski))s.value=eski}
+
+async function bugunYenile(){
+  const t=iso(new Date()),v=await iste('panel/ozet?tarih='+t);veri=v;
+  if(!degisti('bugun',[t,v]))return;
+  $('bugunBaslik').textContent='Bugün, '+gunYaz(t);$('toplam').textContent=v.toplam.toLocaleString('tr-TR');
+  $('bekleyenAlan').hidden=!v.bekleyen.length;listele($('bekleyen'),v.bekleyen,'',true);listele($('liste'),v.randevular,'Bugün randevu yok.');
+  $('beklemeAlan').hidden=!v.bekleme.length;
+  $('bekleme').replaceChildren(...v.bekleme.map(w=>yap('div',{className:'kart'},yap('b',{},`${gunYaz(w.gun)} ${w.en_erken==='00:00'&&w.en_gec==='23:59'?'':w.en_erken+'-'+w.en_gec+' '}${w.ad}`),
+    yap('div',{className:'soluk'},[w.hizmetler,w.berber_adi,w.telefon,w.durum==='teklif'?`${w.teklif_bas.slice(11)} teklif edildi, yanıt bekleniyor`:'sırada'].filter(Boolean).join(', ')))));
+  secenekler($('ekleBerber'),v.berberler);secenekler($('berber'),v.berberler);$('ekleBerberSatir').hidden=$('berber').hidden=tek();
+  const secili=new Set([...$('ekleHizmet').querySelectorAll(':checked')].map(x=>x.value));
+  $('ekleHizmet').replaceChildren(...v.hizmetler.map(h=>yap('label',{},yap('input',{type:'checkbox',value:h.id,checked:secili.has(String(h.id))}),`${h.ad} (${h.fiyat} TL)`)))}
+const simdi=()=>{const z=new Date();return iso(z)+' '+z.toTimeString().slice(0,5)};
+async function takvimYenile(){
+  if(!veri)await bugunYenile();
+  const t=$('tarih').value,u=$('berber').value;if(!t||!u)return;
+  const[v,o]=await Promise.all([iste(`panel/gun?tarih=${t}&berber=${u}`),iste('panel/ozet?tarih='+t)]);
+  if(t!==$('tarih').value||u!==$('berber').value||!degisti('takvim',[t,u,v,o,simdi()]))return;
+  $('kutular').replaceChildren(...v.kutular.map(k=>{
+    const gecti=t+' '+k.saat<simdi(),b=yap('button',{type:'button',className:k.durum+(gecti?' gecti':''),disabled:!!k.ad||gecti},k.saat,yap('small',{},k.ad||(k.durum==='dolu'?'Dolu':gecti?'Geçti':'Boş')));
+    b.onclick=()=>isaretle([k.saat],k.durum==='bos');return b}));
+  if(!v.acik)$('kutular').append('Bu gün kapalı.');
+  $('kapat').disabled=$('ac').disabled=!v.acik;
+  const bu=r=>r.berber===+u,bekler=o.bekleyen.filter(r=>r.baslangic.startsWith(t)&&bu(r)).map(r=>randevuKarti(r,true)),kesin=o.randevular.filter(bu).map(r=>randevuKarti(r));
+  $('gunListe').replaceChildren(...(bekler.length+kesin.length?[...bekler,...kesin]:['Randevu yok.']))}
+const isaretle=(saatler,dolu)=>dene(async()=>{await iste('panel/saat',{tarih:$('tarih').value,berber:+$('berber').value,saatler,dolu});await yenile()});
+const tum=()=>[...$('kutular').querySelectorAll('button:not(:disabled)')].map(b=>b.firstChild.textContent);
+$('kapat').onclick=()=>isaretle(tum(),true);$('ac').onclick=()=>isaretle(tum(),false);
+const kaydir=n=>{const t=gunden($('tarih').value||iso(new Date()));t.setDate(t.getDate()+n);$('tarih').value=iso(t);dene(yenile)};
+$('onceki').onclick=()=>kaydir(-1);$('sonraki').onclick=()=>kaydir(1);$('tarih').onchange=$('berber').onchange=()=>dene(yenile);$('tarih').value=iso(new Date());
+
+async function ekleAc(tur){
+  ekleTur=tur;const kapi=tur==='kapi';$('ekle').reset();$('ekle').hidden=false;$('ekleZaman').hidden=kapi;
+  $('ekleBaslik').textContent=kapi?'Kapıdan gelen müşteri, şimdi':'Yeni randevu';$('ekleAdYazi').textContent=kapi?'Ad (isteğe bağlı)':'Ad';
+  $('ekleAd').required=!kapi;$('ekleSaat').required=$('ekleTarih').required=!kapi;$('ekleTarih').value=iso(new Date());
+  await dene(async()=>{kisiler=(await iste('panel/musteriler')).musteriler;$('adlar').replaceChildren(...kisiler.map(m=>yap('option',{value:m.telefon?`${m.ad} (${m.telefon})`:m.ad})))})}
+$('kapiAc').onclick=()=>ekleAc('kapi');$('elleAc').onclick=()=>ekleAc('esnaf');$('ekleKapat').onclick=()=>$('ekle').hidden=true;
+$('ekle').onsubmit=async e=>{e.preventDefault();
+  const hizmetler=[...$('ekleHizmet').querySelectorAll(':checked')].map(x=>+x.value);if(!hizmetler.length)return soyle('En az bir hizmet seçin.',true);
+  // Yalnızca telefonuyla birlikte listeden seçilen kişi kayıtlı müşteriye bağlanır; aynı adlılar karışmaz
+  const ad=$('ekleAd').value.trim(),kisi=kisiler.find(m=>m.telefon&&`${m.ad} (${m.telefon})`===ad),b=e.submitter;if(b)b.disabled=true;
+  const oldu=await dene(async()=>{await iste('panel/randevu',{kaynak:ekleTur,berber:+$('ekleBerber').value,hizmetler,tarih:$('ekleTarih').value,saat:$('ekleSaat').value,ad:kisi?kisi.ad:ad,telefon:$('ekleTel').value,musteri:kisi?kisi.id:null});await yenile()},'Randevu eklendi.');
+  if(b)b.disabled=false;if(oldu)$('ekle').hidden=true};
+
+const engelle=(oturum,ad)=>confirm(`${ad} engellensin mi? Yazdığı mesajlar yanıtlanmaz ve bekleme listesinden çıkar. Varsa randevusu durur, onu ayrıca iptal edebilirsiniz.`)&&dene(async()=>{await iste('panel/engel',{oturum,ad,engel:true});await musteriYenile()},'Kişi engellendi.');
+const engelKaldir=oturum=>dene(async()=>{await iste('panel/engel',{oturum,engel:false});await musteriYenile()},'Engel kaldırıldı.');
+function engelCiz(v){
+  const bol=(baslik,not,liste,sag)=>liste&&liste.length?[yap('h2',{},baslik),yap('p',{className:'soluk',style:'margin:0 0 8px'},not),...liste.map(x=>yap('div',{className:'kart sira',style:'justify-content:space-between;align-items:center'},yap('div',{},yap('b',{},x.ad||'Adı bilinmiyor'),yap('div',{className:'soluk'},x.sayi?`${x.sayi} mesajı yanıtsız kaldı`:`${gunYaz(x.zaman)} engellendi`)),sag(x)))]:[];
+  $('engelBolum').replaceChildren(...bol('Mesaj sınırını aşanlar','Son bir günde çok fazla yazanlar. Sınır kendiliğinden kalkar; rahatsız edeni engelleyebilirsiniz.',v.asanlar,x=>dugme('Engelle',()=>engelle(x.oturum,x.ad))),
+    ...bol('Engellenenler','Web sohbetinden yazan biri tarayıcı verisini silerse yeniden yazabilir.',v.engelliler,x=>dugme('Engeli kaldır',()=>engelKaldir(x.oturum))))}
+async function musteriYenile(){
+  const ara=$('ara').value,v=await iste('panel/musteriler?ara='+encodeURIComponent(ara));if(ara!==$('ara').value||!degisti('musteri',[ara,v]))return;engelCiz(v);
+  $('musteriler').replaceChildren(...(v.musteriler.length?v.musteriler.map(m=>{
+    const ic=yap('div',{hidden:true}),k=yap('div',{className:'kart'},yap('b',{},m.ad),yap('div',{className:'soluk'},[m.engelli?'engelli':'',m.telefon,m.randevu+' randevu',m.gelmedi?m.gelmedi+' kez gelmedi':''].filter(Boolean).join(', ')),ic);
+    const b=dugme('Geçmiş ve not',()=>dene(async()=>{
+      if(!ic.hidden){ic.hidden=true;return}
+      const g=(await iste('panel/gecmis?id='+m.id)).gecmis,n=yap('textarea',{value:m.notu,maxLength:500,rows:2,aria:'Not'});
+      ic.style.marginTop='8px';ic.replaceChildren(n,yap('div',{className:'sira'},dugme('Notu kaydet',()=>dene(async()=>{await iste('panel/musteri',{id:m.id,notu:n.value});m.notu=n.value},'Not kaydedildi.')),
+        ...(m.oturum?[m.engelli?dugme('Engeli kaldır',()=>engelKaldir(m.oturum)):dugme('Engelle',()=>engelle(m.oturum,m.ad))]:[]),
+        dugme('Müşteriyi sil',()=>confirm(`${m.ad} silinsin mi? Adı, telefonu, notu ve konuşması silinir, geri alınamaz. Geçmiş randevular adsız kalır.`)&&dene(async()=>{const s=await iste('panel/musteri_sil',{id:m.id});await musteriYenile();return s},'Müşterinin bilgileri silindi. Günlük yedeklerden en geç 14 gün içinde kalkar.'))),
+        ...g.map(r=>yap('div',{className:'soluk'},`${gunYaz(r.baslangic)} ${r.baslangic.slice(11)}, ${r.hizmetler}, ${({aktif:'onaylı',bekliyor:'onay bekliyor',tamam:'geldi',gelmedi:'gelmedi',iptal:'iptal',reddedildi:'reddedildi'})[r.durum]}`)));
+      ic.hidden=false}));
+    k.insertBefore(yap('div',{className:'sira'},b),ic);return k}):[yap('p',{},ara?'Eşleşen müşteri yok.':'Henüz müşteri yok. Randevu alanlar buraya eklenir.')]))}
+let araSayac;$('ara').oninput=()=>{clearTimeout(araSayac);araSayac=setTimeout(()=>dene(musteriYenile),250)};
+
+const kutu=(ad,acik)=>{const i=yap('input',{type:'checkbox',checked:!!acik});return[i,yap('label',{},i,' '+ad)]};
+const alan=(ad,o)=>{const i=yap('input',o);return[i,yap('label',{},yap('span',{className:'soluk'},ad),i)]};
+let ayarVeri;
+async function ayarYenile(){
+  const v=ayarVeri=await iste('panel/ayarlar');$('onceSor').checked=v.once_sor;$('dAd').value=v.isletme;$('dIletisim').value=v.iletisim;if(v.bilgiler){bilgiCiz(v.bilgiler);$('ekBilgi').value=v.ek_bilgi}await telegramCiz();
+  $('berberler').replaceChildren(...[...v.berberler,{ad:'',aktif:1}].map(u=>{
+    const[a,aL]=alan(u.id?'Ad':'Yeni berber',{value:u.ad,maxLength:40}),[c,cL]=kutu('Çalışıyor',u.aktif);
+    return yap('div',{className:'ayar'},yap('div',{className:'tam'},aL),u.id?cL:yap('span'),dugme(u.id?'Kaydet':'Ekle',()=>dene(async()=>{await iste('panel/berber',{id:u.id,ad:a.value,aktif:c.checked});veri=null;await ayarYenile();await bugunYenile()},'Berber kaydedildi.')))}));
+  $('hizmetler').replaceChildren(...[...v.hizmetler,{ad:'',sure:30,fiyat:0,aktif:1}].map(h=>{
+    const[a,aL]=alan(h.id?'Ad':'Yeni hizmet',{value:h.ad,maxLength:40}),[s,sL]=alan('Süre (dk)',{type:'number',value:h.sure,min:5,max:480}),[f,fL]=alan('Fiyat (TL)',{type:'number',value:h.fiyat,min:0}),[c,cL]=kutu('Açık',h.aktif);
+    return yap('div',{className:'ayar hizmet'},yap('div',{className:'tam'},aL),sL,fL,cL,dugme(h.id?'Kaydet':'Ekle',()=>dene(async()=>{await iste('panel/hizmet',{id:h.id??null,ad:a.value,sure:+s.value,fiyat:+f.value,aktif:c.checked});await ayarYenile();await bugunYenile()},'Hizmet kaydedildi.')))}));
+  secenekler($('calismaBerber'),v.berberler.filter(u=>u.aktif));$('calismaBerber').hidden=v.berberler.filter(u=>u.aktif).length<2;calismaCiz()}
+// Sık sorulan konular hazır gelir; cevabı boş kalan satır kaydedilmez
+const KONULAR=[['Ödeme (kart, nakit)','Örnek: Nakit ve kartla ödeyebilirsiniz.'],['Adres ve yol tarifi','Örnek: Çarşı Caddesi 5, eczanenin yanı.'],['Otopark','Örnek: Dükkânın arkasında ücretsiz otopark var.'],['Randevusuz gelme','Örnek: Boş saat varsa gelebilirsiniz. Dilerseniz önümüzdeki boş bir zamana randevunuzu oluşturalım mı?'],['Çocuk tıraşı','Örnek: 3 yaşından büyük çocukları tıraş ediyoruz.'],['Kadın müşteri','Örnek: Yalnızca erkek müşterilere hizmet veriyoruz.'],['Geç kalma','Örnek: 10 dakikadan fazla gecikirseniz lütfen haber verin.']];
+function bilgiSatiri(konu,cevap,ornek='Müşteriye verilecek cevap'){
+  const hazir=KONULAR.some(k=>k[0]===konu),c=yap('textarea',{value:cevap,rows:2,maxLength:300,placeholder:ornek,aria:konu?konu+' cevabı':'Cevap'});
+  const k=hazir?yap('b',{},konu):yap('input',{value:konu,maxLength:60,placeholder:'Konu, örneğin: Wi-Fi',aria:'Konu'});
+  c.className='cevap';k.classList.add('konu');return yap('div',{style:'display:grid;gap:4px'},k,c)}
+function bilgiCiz(liste){
+  $('bilgiBolum').hidden=false;const bul=k=>(liste.find(b=>b.konu===k)||{cevap:''}).cevap;
+  $('bilgiListe').replaceChildren(...KONULAR.map(([k,o])=>bilgiSatiri(k,bul(k),o)),...liste.filter(b=>!KONULAR.some(k=>k[0]===b.konu)).map(b=>bilgiSatiri(b.konu,b.cevap)))}
+$('bilgiEkle').onclick=()=>{const s=bilgiSatiri('','');$('bilgiListe').append(s);s.querySelector('input').focus()};
+$('bilgiler').onsubmit=e=>{e.preventDefault();dene(()=>iste('panel/bilgiler',{liste:[...$('bilgiListe').children].map(s=>{const k=s.querySelector('.konu');return{konu:k.value??k.textContent,cevap:s.querySelector('.cevap').value}}),ek:$('ekBilgi').value}),'Cevaplar kaydedildi. Bot hemen kullanmaya başlar.')};
+function calismaCiz(){const u=$('calismaBerber').value;$('calisma').replaceChildren(...(ayarVeri.calisma[u]||[]).map(c=>{
+    const[k,kL]=kutu('Açık',c.acik),a=yap('input',{type:'time',value:c.acilis,aria:GUN[c.gun]+' açılış'}),z=yap('input',{type:'time',value:c.kapanis,aria:GUN[c.gun]+' kapanış'});
+    return yap('div',{className:'ayar saat'},yap('b',{},GUN[c.gun]),kL,a,z,dugme('Kaydet',()=>dene(()=>iste('panel/calisma',{berber:+u,gun:c.gun,acik:k.checked,acilis:a.value,kapanis:z.value}),GUN[c.gun]+' kaydedildi.'),'tam'))}))}
+// Karekod sunucuda üretilir; resim olarak konur, içindeki hiçbir şey çalışmaz
+const karekod=(svg,ad)=>svg?yap('img',{src:'data:image/svg+xml;utf8,'+encodeURIComponent(svg.replace('<svg ','<svg xmlns="http://www.w3.org/2000/svg" ')),alt:ad,width:180,height:180,style:'background:#fff;display:block;margin-top:8px'}):null;
+async function telegramCiz(){
+  const v=await iste('panel/telegram'),k=$('telegram');
+  if(!v.bot)return k.replaceChildren('Telegram henüz bağlı değil. Kurulum adımları KURULUM.md dosyasında.');
+  const yer=yap('div');
+  k.replaceChildren(yap('b',{},'@'+v.bot),yap('div',{className:'soluk'},'Müşteriler bu karekodu okutup yazabilir. Yazdırıp dükkâna asabilirsiniz.'),karekod(v.qr,'Müşteri karekodu')??'',
+    ...v.hesaplar.map(h=>yap('div',{className:'sira'},`Bağlı esnaf: ${h.ad}`,dugme('Kaldır',()=>confirm(`${h.ad} artık esnaf komutu veremesin mi?`)&&dene(async()=>{await iste('panel/telegram_sil',{telegram:h.telegram});await telegramCiz()},'Hesap kaldırıldı.')))),
+    yap('div',{className:'sira'},dugme('Kendi Telegram hesabımı bağla',()=>dene(async()=>{const e=await iste('panel/telegram_esle',{});
+      yer.replaceChildren('Bu bağlantıyı kendi telefonunuzda açın. 10 dakika geçerli, yalnızca bir kez kullanılır, kimseyle paylaşmayın.',yap('div',{},yap('a',{href:e.adres,target:'_blank',rel:'noreferrer'},'Telegram\'da aç')),karekod(e.qr,'Esnaf bağlantısı karekodu')??'')}))),yer)}
+$('dukkan').onsubmit=e=>{e.preventDefault();dene(()=>iste('panel/isletme',{ad:$('dAd').value,iletisim:$('dIletisim').value}),'Dükkân bilgileri kaydedildi.')};
+$('calismaBerber').onchange=()=>dene(ayarYenile);
+$('onceSor').onchange=async e=>{const a=e.target.checked;if(!await dene(()=>iste('panel/once_sor',{acik:a}),a?'Artık her randevu önce size sorulacak.':'Randevular artık kendiliğinden kesinleşecek.'))e.target.checked=!a};
+$('sifre').onsubmit=async e=>{e.preventDefault();if(await dene(()=>iste('sifre',{eski:$('sEski').value,sifre:$('sYeni').value}),'Şifre değişti.'))$('sifre').reset()};
+$('cikis').onclick=()=>dene(async()=>{await iste('cikis',{});location.reload()});
+
+const yenileyen={bugun:bugunYenile,takvim:takvimYenile,musteri:musteriYenile,ayar:ayarYenile},yenile=()=>yenileyen[bolum]();
+function goster(ad){bolum=ad;for(const b of document.querySelectorAll('nav button')){const s=b.dataset.bolum===ad;s?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');$(b.dataset.bolum).hidden=!s}dene(yenile)}
+for(const b of document.querySelectorAll('nav button'))b.onclick=()=>goster(b.dataset.bolum);
+goster('bugun');setInterval(()=>{if(bolum!=='ayar'&&bolum!=='musteri'&&!document.hidden)yenile().catch(()=>{})},4000);
+</script></body></html>

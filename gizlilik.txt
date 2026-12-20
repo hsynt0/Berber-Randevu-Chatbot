@@ -1,0 +1,27 @@
+{isletme} - Kişisel verilerin korunması hakkında aydınlatma metni
+
+TASLAK: Gerçek müşterilerle kullanılmadan önce bir hukukçunun veya danışman hocanın kontrol etmesi gerekir.
+
+Veri sorumlusu: {isletme}. İletişim: {iletisim}
+
+Hangi bilgiler saklanır?
+- Adınız, isterseniz verdiğiniz telefon numaranız
+- Randevularınızın günü, saati, işlemi ve durumu
+- Yarım kalan konuşmanızın son durumu (seçtiğiniz gün, saat ve işlem)
+- Dükkânın sizinle ilgili yazdığı kısa not (örneğin kesim tercihi)
+- Telegram kullanıyorsanız sohbet numaranız
+- Dükkân sizi engellediyse engel kaydı. Bilgileriniz silinirse bu kayıttan adınız çıkar, sohbet numarası kalır.
+
+Neler saklanmaz?
+- Ses kayıtlarınız. Sesli mesaj yazıya çevrilir çevrilmez atılır.
+- Yazdığınız mesajların tamamı. Yalnızca randevu için gereken bilgi tutulur.
+
+Neden? Randevunuzu oluşturmak, değiştirmek, hatırlatmak ve bekleme listesini yürütmek için. Hukuki sebep, sizinle yapılan hizmet sözleşmesinin kurulması ve yerine getirilmesidir (KVKK madde 5/2-c). Bilgileriniz reklam için kullanılmaz.
+
+Kimlerle paylaşılır? Bilgileriniz dükkânın kendi bilgisayarında durur. Mesajları anlayan yapay zekâ ve sesi yazıya çeviren program da bu bilgisayarda çalışır; mesajınız bir yapay zekâ şirketine gönderilmez. Telegram'dan yazarsanız mesajlarınız Telegram'ın yurt dışındaki sunucularından geçer. İstemiyorsanız randevunuzu telefonla veya dükkândan alabilirsiniz.
+
+Ne kadar saklanır? Son randevunuzdan bir yıl sonra adınız ve telefonunuz kendiliğinden silinir. Günlük yedekler 14 gün tutulur.
+
+Haklarınız: KVKK madde 11'e göre bilgilerinizi öğrenme, düzeltme ve silinmesini isteme hakkınız var. Telegram'da /verilerimisil yazabilir veya dükkâna başvurabilirsiniz.
+
+Yapay zekâ yanılabilir. Randevunuz yalnızca gösterilen özeti siz onaylayınca kaydedilir.
