@@ -127,7 +127,6 @@ Uygulama çalışır durumda, ancak henüz bitmiş bir ürün değil:
 
 - **Gizlilik metni taslaktır.** `gizlilik.txt` neyin saklandığını, ne kadar tutulduğunu ve nasıl silindiğini anlatır, ama bir hukukçu tarafından kontrol edilmedi. Gerçek müşteri verisiyle kullanmadan önce KVKK açısından kontrol ettirilmelidir.
 - **Gerçek kullanım sınırlı.** Uygulama geliştirme sırasında denendi; gerçek bir dükkânda, gerçek müşterilerle uzun süreli kullanılmadı.
-- **Bilgisayar açık olmalı.** Bot dükkândaki bilgisayarda çalışır, bilgisayar kapalıyken yanıt veremez.
 - **Telegram mesajları Telegram'dan geçer.** Yapay zekâ ve veritabanı yereldir, ama Telegram'dan yazılan mesajlar Telegram'ın sunucularından gelir.
 - **İnternete açık kullanım için hazır değil.** Telefondan erişim yalnızca aynı Wi-Fi ağında ve şifresiz bağlantıyla çalışır.
 
