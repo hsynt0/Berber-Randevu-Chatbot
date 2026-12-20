@@ -1,0 +1,15 @@
+# veri ve sırlar
+*.db
+*.db-*
+.env
+yedek/
+*.session
+# ses kayıtları
+*.ogg
+*.oga
+*.wav
+*.mp3
+*.m4a
+# üretilen dosyalar
+__pycache__/
+.venv/
