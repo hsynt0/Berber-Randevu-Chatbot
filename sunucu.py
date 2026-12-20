@@ -67,7 +67,7 @@ class Uygulama:
     def _oturum(v):
         oturum = str(v["oturum"])
         # Telegram müşterilerinin (tg-) ve esnafın oturumu web üzerinden kullanılamaz
-        if not re.fullmatch(r"[\w-]{8,64}", oturum) or oturum.startswith(("tg-", "esnaf")):
+        if not re.fullmatch(r"[\w-]{8,64}", oturum) or oturum.startswith(("tg-", "esnaf", "asistan")):
             raise ValueError("Oturum geçersiz.")
         return oturum
 
