@@ -32,7 +32,7 @@ AYDINLATMA = ("Randevu için yazdıklarınızı, adınızı ve isterseniz telefo
 MUSTERI_MENU = {"bossaatler": "Boş saatleri göster", "randevum": "Randevumu göster", "fiyatlar": "Hizmetler ve fiyatlar",
                 "yardim": "Neler yazabilirim?", "gizlilik": "Gizlilik metni", "verilerimisil": "Bilgilerimi sil"}
 ESNAF_MENU = {"bugun": "Bugünün randevuları", "yarin": "Yarının randevuları", "bekleyenler": "Onay bekleyen istekler",
-              "yardim": "Neler yazabilirim?"}
+              "gecikme": "Geciktiğimi müşterilere bildir", "hafta": "Bu haftanın özeti", "yardim": "Neler yazabilirim?"}
 
 
 def _komutlar(menu):
@@ -46,6 +46,16 @@ def klavye(satirlar):
 
 def karar_dugmeleri(id):
     return klavye([[{"yazi": "Onayla", "veri": f"k:{id}:1"}, {"yazi": "Reddet", "veri": f"k:{id}:0"}]])
+
+
+def gecikme_dugmesi(yazi, berber, dk, adim, simdi):
+    """adim 0: etkilenenleri göster, 1: haber gönder, 2: vazgeç. Zaman, eski mesajdaki düğmenin başka gün iş yapmasını önler."""
+    return {"yazi": yazi, "veri": f"w:{berber}:{dk}:{adim}:{simdi:%Y%m%d%H%M}"}
+
+
+def sure_dugmeleri(berber, simdi):
+    return klavye([[gecikme_dugmesi(f"{dk} dk", berber, dk, 0, simdi) for dk in sira] for sira in ((10, 15, 20), (30, 45, 60))]
+                  + [[gecikme_dugmesi("Gecikme bitti", berber, 0, 0, simdi)]])
 
 
 def anahtar_oku(dosya):
@@ -89,6 +99,7 @@ class TelegramBotu:
         self.hiz = hiz or HizSiniri()
         self.kilitler, self.engel_soylendi = {}, set()
         self.acik_dugme, self.basilan = {}, {}  # sohbet -> düğmeleri duran son mesaj, seçim yapılmış son mesaj
+        self.bagli = False  # Telegram ile bağlantı kurulmuş mu; berber ekranındaki sistem durumunda görünür
         self.menulu = None  # berber menüsü gösterilen hesaplar; None: müşteri menüsü henüz gönderilmedi
         y = Router()
         y.message.filter(F.chat.type == "private")
@@ -102,6 +113,7 @@ class TelegramBotu:
         y.message.register(self.baska)
         y.callback_query.register(self.karar, F.data.regexp(r"^k:\d+:[01]$"))
         y.callback_query.register(self.geri_al, F.data.regexp(r"^e:\d+(,\d+)*$"))
+        y.callback_query.register(self.gecikme, F.data.regexp(r"^w:\d+:(-1|\d{1,3}):[012]:\d{12}$"))
         y.callback_query.register(self.dokun, F.data.regexp(DUGME, mode="fullmatch"))
         self.yonlendirici = y
 
@@ -146,18 +158,7 @@ class TelegramBotu:
         await m.answer(self.gizlilik[:4000])
 
     async def veri_sil(self, m: Message):
-        def sil():
-            oturum = f"tg-{m.chat.id}"
-            id = self.vt.musteri_bul(oturum)
-            if id is None:
-                self.vt.oturum_sil(oturum)
-                return "Kayıtlı bir bilginiz yoktu. Varsa yarım kalan konuşmanızı da sildim."
-            try:
-                self.vt.musteri_sil(id, self.saat())
-            except ValueError:
-                return "Gelecek bir randevunuz var. Önce \"iptal\" yazın, sonra yeniden /verilerimisil gönderin."
-            return "Adınız, telefonunuz ve konuşmanız silindi. Günlük yedeklerden de en geç 14 gün içinde kalkar."
-        await m.answer(await asyncio.to_thread(sil))
+        await m.answer((await asyncio.to_thread(self.sohbet.veri_sil, f"tg-{m.chat.id}", self.saat()))[1])
 
     async def komut(self, m: Message, command: CommandObject):
         """Menü komutları yapay zekâya gitmeden doğrudan takvimden yanıtlanır."""
@@ -183,6 +184,15 @@ class TelegramBotu:
             return await m.answer(f"{len(liste) - 10} istek daha var. Hepsi berber ekranında." if liste
                                   else "Onay bekleyen istek yok.")
         kurallar = getattr(self.sekreter, "kurallar", self.sekreter)
+        if ad == "hafta":
+            return await m.answer(await asyncio.to_thread(kurallar.hafta_ozeti, simdi))
+        if ad == "gecikme":
+            berberler = await asyncio.to_thread(self.vt.berberler)
+            if len(berberler) == 1:
+                return await m.answer("Ne kadar geride kaldınız? Önce kimlerin etkilendiğini gösteririm.",
+                                      reply_markup=sure_dugmeleri(berberler[0]["id"], simdi))
+            return await m.answer("Hangi berber gecikiyor?", reply_markup=klavye(
+                [[gecikme_dugmesi(b["ad"], b["id"], -1, 0, simdi)] for b in berberler]))
         await m.answer(await asyncio.to_thread(kurallar.gun_listesi, simdi.date() + timedelta(days=ad == "yarin"), simdi))
 
     async def baska(self, m: Message):
@@ -294,6 +304,35 @@ class TelegramBotu:
             except TelegramAPIError:
                 pass  # ikinci dokunuşta düğme zaten kalkmıştır
 
+    async def gecikme(self, c: CallbackQuery):
+        """/gecikme düğmeleri: süreyi seçme, etkilenenleri görme ve haber gönderme."""
+        if not await asyncio.to_thread(self._esnaf_mi, c.from_user.id):
+            return await self._bildir(c, "Bu düğme yalnızca dükkân için.")
+        _, berber, dk, adim, zaman = c.data.split(":")
+        berber, dk, simdi = int(berber), int(dk), self.saat()
+        if not timedelta(minutes=-1) <= simdi - datetime.strptime(zaman, "%Y%m%d%H%M") <= ESKI_MESAJ:
+            return await self._bildir(c, "Bu düğme eskimiş. Menüden /gecikme komutunu yeniden seçin.")
+        kurallar, dugmeler = getattr(self.sekreter, "kurallar", self.sekreter), None
+        try:
+            if adim == "2":
+                metin = "Tamam, kimseye haber gitmedi."
+            elif dk == -1:
+                metin, dugmeler = "Ne kadar geride kaldınız?", sure_dugmeleri(berber, simdi)
+            elif adim == "0":
+                metin, var = await asyncio.to_thread(kurallar.gecikme_metni, berber, dk, simdi)
+                if var:
+                    dugmeler = klavye([[gecikme_dugmesi("Gönder", berber, dk, 1, simdi), gecikme_dugmesi("Vazgeç", berber, dk, 2, simdi)]])
+            else:
+                metin = await asyncio.to_thread(kurallar.gecikme_uygula, berber, dk, simdi)
+        except ValueError as e:
+            return await self._bildir(c, str(e))
+        await self._bildir(c)
+        if isinstance(c.message, Message):
+            try:
+                await c.message.edit_text(metin, reply_markup=dugmeler)
+            except TelegramAPIError:
+                pass  # çift dokunuşta metin zaten aynıdır
+
     async def karar(self, c: CallbackQuery):
         if not self._esnaf_mi(c.from_user.id):
             return await c.answer("Bu düğme yalnızca dükkân için.", show_alert=True)
@@ -371,12 +410,14 @@ class TelegramBotu:
             ben = await bot.get_me()
             await asyncio.to_thread(self.vt.ayar_yaz, "telegram_bot", ben.username)
             print(f"Telegram hazır: https://t.me/{ben.username}", flush=True)
+            self.bagli = True
             isci = asyncio.create_task(self._gonderici(bot))
             try:
                 await dagitici.start_polling(bot, handle_signals=False)
             finally:
                 isci.cancel()
         finally:
+            self.bagli = False
             await bot.session.close()
 
 

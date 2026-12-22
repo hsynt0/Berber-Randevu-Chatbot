@@ -6,14 +6,12 @@ from datetime import date, datetime, time, timedelta
 
 from anlama import ad_bul, anla, dakika, gecikme, karar, sade
 from model_anlama import ModelHatasi, ad_sor, bilgi_bul, dukkana_sorulur, hafiza_sor, sohbet_et, zenginlestir
-from veritabani import AY, GUN, IPTAL_SINIRI, UFUK, Dolu, Gec, Sinir, acik_tarih, oku
+from veritabani import AY, GUN, Dolu, Gec, Sinir, acik_tarih, oku
 
 BOS = {"hizmetler": [], "tarih": None, "saat": None, "aralik": None, "berber": None, "ad": None, "telefon": None,
        "bekleyen": None, "teklif": [], "gosterilen": [], "degisen": None, "iptal": None, "gelecek_hafta": False,
        "yakin": None, "ozet": None, "secenek": [], "degis_mesaj": None,
        "liste": None, "listeye": False, "ad_soruldu": 0, "gecikme": False}
-GEC_KALDI = (f"Randevunuza {IPTAL_SINIRI} dakikadan az kaldığı için buradan değiştiremiyorum. "
-             "Lütfen dükkânı arayın.")
 SINIR_DOLDU = ("Aynı anda bu kadar randevu tutabiliyorum. Yenisini almak için önce birini iptal edebilir "
                "veya dükkânı arayabilirsiniz.")
 LISTE_SOR = "\nYer açılırsa haber vermemi isterseniz \"listeye al\" yazın."
@@ -137,13 +135,9 @@ class Sohbet:
         liste = [dugme(f"{b:%H:%M}", f"s:{b:%Y%m%d:%H%M}:{kuyruk}") for b in bos]
         yan = []
         for yon in (-1, 1):  # kapalı ve dolu günler atlanır
-            g = gun + timedelta(days=yon)
-            while simdi.date() <= g <= simdi.date() + timedelta(days=UFUK):
-                if self.vt.bos_saatler(g, sure, simdi, d["degisen"], d["berber"]):
-                    ad = self._kisa_gun(g)
-                    yan.append(dugme(f"← {ad}" if yon < 0 else f"{ad} →", f"g:{g:%Y%m%d}:{kuyruk}"))
-                    break
-                g += timedelta(days=yon)
+            g, _ = self.vt.ilk_bos_gun(gun + timedelta(days=yon), sure, simdi, d["degisen"], d["berber"], yon)
+            if g:
+                yan.append(dugme(f"← {self._kisa_gun(g)}" if yon < 0 else f"{self._kisa_gun(g)} →", f"g:{g:%Y%m%d}:{kuyruk}"))
         return [liste[i:i + 4] for i in range(0, len(liste), 4)] + ([yan] if yan else [])
 
     @staticmethod
@@ -229,7 +223,24 @@ class Sohbet:
         d["dugme"] = "randevum"
         return "Randevunuz:\n" + "\n".join("• " + self._satir(r, simdi) for r in liste)
 
+    def veri_sil(self, oturum, simdi=None):
+        """Müşterinin kendi isteğiyle bütün bilgilerini siler; her kanalda aynıdır. (silindi mi, metin)"""
+        id = self.vt.musteri_bul(oturum)
+        if id is None:
+            self.vt.oturum_sil(oturum)
+            return True, "Kayıtlı bir bilginiz yoktu. Varsa yarım kalan konuşmanızı da sildim."
+        try:
+            self.vt.musteri_sil(id, simdi or datetime.now())
+        except ValueError:
+            return False, "Gelecek bir randevunuz var. Önce \"iptal\" yazın, sonra bilgilerinizi silmeyi yeniden deneyin."
+        return True, "Adınız, telefonunuz ve konuşmanız silindi. Günlük yedeklerden de en geç 14 gün içinde kalkar."
+
     # --- yardımcılar ---
+    def _gec_kaldi(self):
+        dk = self.vt.kural("iptal_siniri")
+        sure = f"{dk // 60} saatten" if dk >= 120 and dk % 60 == 0 else f"{dk} dakikadan"
+        return f"Randevunuza {sure} az kaldığı için buradan değiştiremiyorum. Lütfen dükkânı arayın."
+
     def _iletisim(self, kimle="Detayları berberinizle"):
         """Berber ekranına girilen iletişim bilgisiyle yönlendirir."""
         bilgi = self.vt.ayar("iletisim")
@@ -382,15 +393,29 @@ class Sohbet:
         an = oku(r["baslangic"])
         return (f"{gun_adi(an.date(), simdi.date())} {an:%H:%M}, {r['hizmetler']}"
                 + (f", {r['berber_adi']}" if self._cok_berber() else "")
-                + (" (onay bekliyor)" if r["durum"] == "bekliyor" else ""))
+                + (" (onay bekliyor)" if r["durum"] == "bekliyor" else "")
+                + (f" (gecikme var, yaklaşık {an + timedelta(minutes=r['gecikme']):%H:%M})" if r["gecikme"] and an.date() == simdi.date() else ""))
 
     def _fiyatlar(self, secili):
         return "\n".join(f"• {h['ad']}: {h['fiyat']} TL, {h['sure']} dk" for h in secili or self.vt.hizmetler())
 
-    def _mesai(self, berber=None):
-        satirlar = [f"• {GUN[c['gun']]}: " + (f"{c['acilis']}-{c['kapanis']}" if c["acik"] else "kapalı")
+    def _mesai(self, berber, simdi):
+        satirlar = [f"• {GUN[c['gun']]}: " + (f"{c['acilis']}-{c['kapanis']}" + (
+                        f" (mola {c['mola_bas']}-{c['mola_bit']})" if c["mola_bas"] else "") if c["acik"] else "kapalı")
                     for c in self.vt.calisma(berber)]
-        return (f"{self._berber_adi(berber)} için çalışma saatleri:\n" if berber else "Çalışma saatlerimiz:\n") + "\n".join(satirlar)
+        kapali = self.vt.kapali_gunler(simdi)
+        ek = "\nKapalı olduğumuz günler: " + self._gun_araliklari(kapali) + "." if kapali else ""
+        return (f"{self._berber_adi(berber)} için çalışma saatleri:\n" if berber else "Çalışma saatlerimiz:\n") + "\n".join(satirlar) + ek
+
+    def _gun_araliklari(self, gunler):
+        """Art arda günler tek parça: "25 Aralık Cuma - 28 Aralık Pazartesi"."""
+        parca = []
+        for g in gunler:
+            if parca and g - parca[-1][1] == timedelta(days=1):
+                parca[-1][1] = g
+            else:
+                parca.append([g, g])
+        return ", ".join(self._kisa_gun(a) + (f" - {self._kisa_gun(b)}" if b != a else "") for a, b in parca)
 
     # --- ana akış ---
     def _isle(self, oturum, mesaj, d, simdi):
@@ -481,7 +506,7 @@ class Sohbet:
             if liste:
                 r = liste[0]
                 if self.vt.gec_mi(r, simdi):
-                    return GEC_KALDI
+                    return self._gec_kaldi()
                 adlar = r["hizmetler"].split(" + ")
                 d.update(degisen=r["id"], ad=r["ad"], telefon=r["telefon"],
                          berber=r["berber"] if self._cok_berber() else None,
@@ -503,13 +528,15 @@ class Sohbet:
             bilgi = "Fiyatlarımız:\n" + self._fiyatlar(
                 [h for h in self.vt.hizmetler() if h["id"] in a["hizmetler"]]) + "\n\n"
         elif "mesai" in n:
-            bilgi = self._mesai(a["berber"]) + "\n\n"
+            bilgi = self._mesai(a["berber"], simdi) + "\n\n"
         if cevap:
             bilgi = cevap + "\n\n" + bilgi
         if bilgi and not taslak and not a["tarih"] and not a["saat"]:
             return bilgi + "Randevu isterseniz gün ve işlemi yazmanız yeterli."
 
         if d["bekleyen"] == "ad" and not yeni and not bilgi and "baska" not in n and (ad or "degistir" not in n):
+            if not ad and dukkana_sorulur(mesaj) and not re.search(r"\b(telefon|numara|isim|ism|soyad|adi?m?\b)", sade(mesaj)):  # araya giren soru
+                return self._bilemem() + ("\n\nRandevuya devam edelim: hangi isimle yazayım?" if not d["ad"] else "")
             if not ad and self.model and (ad := ad_sor(mesaj, self.model)):
                 self._ad_yaz(ad, d)
             if not d["ad"]:
@@ -737,9 +764,10 @@ class Sohbet:
             return f"{' + '.join(h['ad'] for h in secili)} için hangi gün uygunsunuz?"
 
         gun = date.fromisoformat(d["tarih"])
-        if gun > bugun + timedelta(days=UFUK):
+        ufuk = self.vt.kural("ufuk")
+        if gun > bugun + timedelta(days=ufuk):
             d["tarih"] = None
-            return f"En fazla {UFUK} gün sonrasına randevu verebiliyorum. Daha yakın bir gün söyler misiniz?"
+            return f"En fazla {ufuk} gün sonrasına randevu verebiliyorum. Daha yakın bir gün söyler misiniz?"
         bos = self.vt.bos_saatler(gun, sure, simdi, d["degisen"], berber)
         if not bos:
             if self.vt.acik_mi(gun, berber):
@@ -758,7 +786,8 @@ class Sohbet:
             an = datetime.combine(gun, time.fromisoformat(d["saat"]))
             atanan, neden = self.vt.uygun_berber(an, sure, simdi, d["degisen"], berber)
             if neden:
-                aciklama = {"dolu": "dolu", "gecmis": "geçti", "mesai_disi": "çalışma saatlerimize uymuyor"}.get(neden, "uygun değil")
+                aciklama = {"dolu": "dolu", "gecmis": "geçti", "mesai_disi": "çalışma saatlerimize uymuyor",
+                            "mola": "mola saatimize denk geliyor"}.get(neden, "uygun değil")
                 yakin = sorted(sorted(bos, key=lambda b: abs(b - an))[:4])
                 d["liste"] = [gun.isoformat(), *self._liste_araligi(d)] if neden == "dolu" and not d["degisen"] else None
                 d["yakin"], d["saat"], d["aralik"] = f"{an:%H:%M}", None, None
@@ -833,14 +862,11 @@ class Sohbet:
         d["gosterilen"] = sorted(set(d["gosterilen"] + d["teklif"]))
 
     def _en_yakin_gun(self, d, gun, sure, simdi, giris):
-        bugun = simdi.date()
-        while gun <= bugun + timedelta(days=UFUK):
-            bos = self.vt.bos_saatler(gun, sure, simdi, d["degisen"], d["berber"])
-            if bos:
-                d["tarih"], d["gosterilen"], d["aralik"] = gun.isoformat(), [], None
-                self._teklif(d, self._sec(bos))
-                return f"{giris}: {gun_adi(gun, bugun)}, saat {', '.join(d['teklif'])}. Uygun olan var mı?"
-            gun += timedelta(days=1)
+        gun, bos = self.vt.ilk_bos_gun(max(gun, simdi.date()), sure, simdi, d["degisen"], d["berber"])
+        if gun:
+            d["tarih"], d["gosterilen"], d["aralik"] = gun.isoformat(), [], None
+            self._teklif(d, self._sec(bos))
+            return f"{giris}: {gun_adi(gun, simdi.date())}, saat {', '.join(d['teklif'])}. Uygun olan var mı?"
         d["tarih"] = None
         return "Önümüzdeki günlerde boş yerimiz görünmüyor. Dükkânı arayabilirsiniz."
 
@@ -848,14 +874,13 @@ class Sohbet:
         """Önümüzdeki ilk boş günün en erken saatlerini önerir."""
         d["hizmetler"] = a["hizmetler"]
         sure = sum(h["sure"] for h in self._secili(d)) or 30
-        for i in range(UFUK + 1):
-            gun = simdi.date() + timedelta(days=i)
-            if bos := self.vt.bos_saatler(gun, sure, simdi):
-                d.update(tarih=gun.isoformat(), bekleyen="bilgi", gosterilen=[])
-                self._teklif(d, bos[:4])
-                return (f"Tabii. En yakın boş saatler: {gun_adi(gun, simdi.date())}, {', '.join(d['teklif'])}. " + (
-                    "Hangisi olsun?" if d["hizmetler"] else "Hangisi olsun ve hangi işlemi yaptıracaksınız? ("
-                    + ", ".join(h["ad"] for h in self.vt.hizmetler()) + ")"))
+        gun, bos = self.vt.ilk_bos_gun(simdi.date(), sure, simdi)
+        if gun:
+            d.update(tarih=gun.isoformat(), bekleyen="bilgi", gosterilen=[])
+            self._teklif(d, bos[:4])
+            return (f"Tabii. En yakın boş saatler: {gun_adi(gun, simdi.date())}, {', '.join(d['teklif'])}. " + (
+                "Hangisi olsun?" if d["hizmetler"] else "Hangisi olsun ve hangi işlemi yaptıracaksınız? ("
+                + ", ".join(h["ad"] for h in self.vt.hizmetler()) + ")"))
         return "Önümüzdeki günlerde boş yerimiz görünmüyor. " + self._iletisim()
 
     def _kaydet(self, oturum, d, simdi):
@@ -876,7 +901,7 @@ class Sohbet:
             return SINIR_DOLDU
         except Gec:
             self._temizle(d)
-            return GEC_KALDI
+            return self._gec_kaldi()
         degisti = d["degisen"] is not None
         self._temizle(d)
         zaman = f"{gun_adi(an.date(), simdi.date())} {an:%H:%M}"
@@ -903,7 +928,7 @@ class Sohbet:
     def _iptal_sor(self, r, d, simdi):
         if self.vt.gec_mi(r, simdi):
             self._temizle(d)
-            return GEC_KALDI
+            return self._gec_kaldi()
         d.update(bekleyen="iptal_onay", iptal=r["id"], dugme="iptal")
         return f"{self._satir(r, simdi)} randevunuzu iptal edeyim mi?"
 
@@ -930,6 +955,6 @@ class Sohbet:
         try:
             tamam = self.vt.musteri_iptal(id, oturum, simdi)
         except Gec:
-            return GEC_KALDI
+            return self._gec_kaldi()
         return "Randevunuz iptal edildi. Yeni bir gün isterseniz yazmanız yeterli." if tamam \
             else "Bu randevu zaten iptal edilmiş."

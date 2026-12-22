@@ -1,6 +1,7 @@
 """Takvim, randevu ve müşteri kayıtları. Boş saat hesabı ve çakışma kontrolü yalnızca burada yapılır."""
 import json
 import re
+import secrets
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 
 from anlama import sade
 
-SURUM = 4
+SURUM = 5
 ADIM = 30  # dakika: önerilen saatlerin ve berber ekranındaki kutuların aralığı
 UFUK = 30  # en fazla kaç gün sonrasına randevu verilir
 IPTAL_SINIRI = 60  # dakika: müşteri bundan geç iptal edemez ve değiştiremez
@@ -22,7 +23,13 @@ TEKLIF_EN_AZ = 30  # dakika: randevuya bundan az kaldıysa bekleme listesine tek
 SESSIZ = ("22:00", "08:30")  # bu saatlerde kendiliğinden mesaj gönderilmez
 BILDIRIM_OMRU = 12  # saat: bu kadar beklemiş bir haber artık gönderilmez
 YEDEK_SAYISI = 14
+SON_MUSTERI = 60  # dakika: son müşteri bu kadar önce bitmesi gerekirken "gecikiyorum" denirse o iş uzamış demektir
+GECIKME_EN_AZ = 5  # dakika: bundan küçük kaymalar müşteriye haber verilmez
 SAKLAMA_GUN = 365  # son randevudan bu kadar sonra müşterinin kişisel bilgisi silinir (gizlilik.txt)
+
+# Berberin panelden değiştirebildiği kurallar: ad -> (varsayılan, en az, en çok). Açık/kapalı olanlar 0 veya 1'dir.
+KURAL = {"iptal_siniri": (IPTAL_SINIRI, 0, 1440), "ufuk": (UFUK, 1, 90), "hatirlat_24": (1, 0, 1), "hatirlat_1": (1, 0, 1),
+         "gelmeyen_siniri": (0, 0, 10), "sabah_ozeti": (0, 0, 1)}
 
 GUN = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
 AY = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
@@ -76,6 +83,18 @@ SEMA3 = [
     "CREATE TABLE esnaf_hesap(telegram INTEGER PRIMARY KEY, ad TEXT NOT NULL)",
 ]
 SEMA4 = ["CREATE TABLE engel(oturum TEXT PRIMARY KEY, ad TEXT NOT NULL, zaman TEXT NOT NULL)"]
+SEMA5 = [
+    "ALTER TABLE calisma ADD COLUMN mola_bas TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE calisma ADD COLUMN mola_bit TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE randevu ADD COLUMN gecikme INTEGER NOT NULL DEFAULT 0",  # berber gecikince yaklaşık kayma, dakika
+    "ALTER TABLE randevu ADD COLUMN iptal_eden TEXT",  # 'musteri', 'esnaf', 'degisti' veya 'geri'; eski kayıtlarda boş
+    """CREATE TABLE izin(
+      id INTEGER PRIMARY KEY, berber INTEGER NOT NULL REFERENCES berber(id), ilk TEXT NOT NULL, son TEXT NOT NULL,
+      aciklama TEXT NOT NULL DEFAULT '')""",
+    "CREATE INDEX randevu_oturum ON randevu(oturum, baslangic)",
+    "CREATE INDEX randevu_musteri ON randevu(musteri)",
+    "CREATE INDEX randevu_gun ON randevu(baslangic)",
+]
 ISLEMSIZ = "İşlem belirtilmedi"
 DOLDURAN = "('aktif','bekliyor','tamam')"  # bu durumlardaki randevular saati tutar
 
@@ -121,6 +140,7 @@ class Veritabani:
     def __init__(self, yol="randevu.db"):
         self.yol = str(Path(yol))
         self._yerel = threading.local()
+        self._gecis_yedegi()
         with self.baglan(True) as b:
             surum = b.execute("PRAGMA user_version").fetchone()[0]
             if surum > SURUM:
@@ -133,7 +153,37 @@ class Veritabani:
             if surum < 4:
                 for komut in SEMA4:
                     b.execute(komut)
+            if surum < 5:
+                for komut in SEMA5:
+                    b.execute(komut)
             b.execute(f"PRAGMA user_version={SURUM}")
+
+    def _gecis_yedegi(self):
+        """Eski düzendeki dosya yenisine geçmeden önce kopyalanır; geçişten sonra eski program bu dosyayı açamaz."""
+        if not Path(self.yol).exists():
+            return
+        with self.baglan() as b:
+            surum = b.execute("PRAGMA user_version").fetchone()[0]
+            if surum >= SURUM or not b.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
+                return
+        hedef = Path(self.yol).parent / "yedek" / f"{Path(self.yol).stem}-surum{surum}-oncesi.db"
+        if not hedef.exists():
+            hedef.parent.mkdir(exist_ok=True)
+            self._kopyala(hedef)
+
+    def _kopyala(self, hedef):
+        """Tutarlı kopya: önce geçici dosyaya yazılır, sağlamsa asıl adını alır."""
+        gecici = hedef.with_suffix(".yarim")
+        gecici.unlink(missing_ok=True)
+        kaynak, kopya = sqlite3.connect(self.yol), sqlite3.connect(gecici)
+        try:
+            kaynak.backup(kopya)
+            if kopya.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError("yedek bozuk")
+        finally:
+            kaynak.close()
+            kopya.close()
+        gecici.replace(hedef)
 
     @staticmethod
     def _kur(b):
@@ -220,6 +270,27 @@ class Veritabani:
             b.execute("INSERT INTO ayar VALUES(?,?) ON CONFLICT(anahtar) DO UPDATE SET deger=excluded.deger",
                       (anahtar, str(deger)))
 
+    def _kural(self, b, ad):
+        return int(self._ayar(b, "kural_" + ad, KURAL[ad][0]))
+
+    def kural(self, ad):
+        with self.baglan() as b:
+            return self._kural(b, ad)
+
+    def kurallar(self):
+        with self.baglan() as b:
+            return {ad: self._kural(b, ad) for ad in KURAL}
+
+    def kurallar_kaydet(self, yeni):
+        temiz = {ad: int(yeni[ad]) for ad in KURAL if ad in yeni}
+        for ad, deger in temiz.items():
+            if not KURAL[ad][1] <= deger <= KURAL[ad][2]:
+                raise ValueError(f"Bu kural {KURAL[ad][1]} ile {KURAL[ad][2]} arasında olmalı.")
+        with self.toplu() as t:
+            for ad, deger in temiz.items():
+                self.ayar_yaz("kural_" + ad, deger)
+            t.kaydet()
+
     def bilgiler(self):
         """Berberin müşteri soruları için yazdığı hazır cevaplar: [{"konu", "cevap"}]"""
         return json.loads(self.ayar("bilgiler") or "[]")
@@ -262,7 +333,7 @@ class Veritabani:
                 raise ValueError("Bu adda bir berber zaten var.")
             if id is None:
                 id = b.execute("INSERT INTO berber(ad) VALUES(?)", (ad,)).lastrowid
-                b.execute("INSERT INTO calisma SELECT ?,gun,acik,acilis,kapanis FROM calisma"
+                b.execute("INSERT INTO calisma SELECT ?,gun,acik,acilis,kapanis,mola_bas,mola_bit FROM calisma"
                           " WHERE berber=(SELECT MIN(id) FROM berber)", (id,))
                 return id
             if not aktif:
@@ -302,24 +373,37 @@ class Veritabani:
                 s = b.execute("SELECT c.* FROM calisma c JOIN berber u ON u.id=c.berber"
                               " WHERE u.aktif=1 AND c.gun=? AND c.acik=1", (g,)).fetchall()
                 sonuc.append({"gun": g, "acik": int(bool(s)), "acilis": min((r["acilis"] for r in s), default=""),
-                              "kapanis": max((r["kapanis"] for r in s), default="")})
+                              "kapanis": max((r["kapanis"] for r in s), default=""),
+                              # Dükkânın molası yalnızca tek berber çalışıyorsa söylenir; diğerleri açıkken dükkân kapanmaz
+                              "mola_bas": s[0]["mola_bas"] if len(s) == 1 else "",
+                              "mola_bit": s[0]["mola_bit"] if len(s) == 1 else ""})
             return sonuc
 
-    def calisma_kaydet(self, berber, gun, acik, acilis, kapanis):
+    def calisma_kaydet(self, berber, gun, acik, acilis, kapanis, mola_bas="", mola_bit=""):
         a, k = time.fromisoformat(acilis), time.fromisoformat(kapanis)
         if not 0 <= int(gun) <= 6 or a >= k:
             raise ValueError("Kapanış saati açılıştan sonra olmalı.")
+        if bool(mola_bas) != bool(mola_bit):
+            raise ValueError("Molanın başlangıcını ve bitişini birlikte yazın.")
+        if mola_bas:
+            mb, ms = time.fromisoformat(mola_bas), time.fromisoformat(mola_bit)
+            if not a < mb < ms < k:
+                raise ValueError("Mola, çalışma saatlerinin içinde olmalı.")
+            mola_bas, mola_bit = mb.strftime("%H:%M"), ms.strftime("%H:%M")
         with self.baglan(True) as b:
-            b.execute("UPDATE calisma SET acik=?,acilis=?,kapanis=? WHERE berber=? AND gun=?",
-                      (int(bool(acik)), a.strftime("%H:%M"), k.strftime("%H:%M"), int(berber), int(gun)))
+            b.execute("UPDATE calisma SET acik=?,acilis=?,kapanis=?,mola_bas=?,mola_bit=? WHERE berber=? AND gun=?",
+                      (int(bool(acik)), a.strftime("%H:%M"), k.strftime("%H:%M"), mola_bas or "", mola_bit or "",
+                       int(berber), int(gun)))
 
     @staticmethod
     def _mesai(b, gun, berber):
+        """(açılış, kapanış, mola veya None). Kapalı günde ve izinde None."""
         r = b.execute("SELECT * FROM calisma WHERE berber=? AND gun=?", (berber, gun.weekday())).fetchone()
-        if not r or not r["acik"]:
+        if not r or not r["acik"] or b.execute("SELECT 1 FROM izin WHERE berber=? AND ilk<=? AND son>=?",
+                                               (berber, gun.isoformat(), gun.isoformat())).fetchone():
             return None
-        return (datetime.combine(gun, time.fromisoformat(r["acilis"])),
-                datetime.combine(gun, time.fromisoformat(r["kapanis"])))
+        an = lambda s: datetime.combine(gun, time.fromisoformat(s))  # noqa: E731
+        return an(r["acilis"]), an(r["kapanis"]), (an(r["mola_bas"]), an(r["mola_bit"])) if r["mola_bas"] else None
 
     def _adaylar(self, b, berber=None):
         return [r["id"] for r in self._berberler(b) if berber is None or r["id"] == berber]
@@ -327,6 +411,67 @@ class Veritabani:
     def acik_mi(self, gun, berber=None):
         with self.baglan() as b:
             return any(self._mesai(b, gun, u) for u in self._adaylar(b, berber))
+
+    def dukkan_durumu(self, simdi):
+        """Müşteriye gösterilen açık/kapalı bilgisi. Berberlerden biri çalışıyorsa dükkân açıktır."""
+        with self.baglan() as b:
+            for i in range(self._kural(b, "ufuk") + 1):
+                gun = simdi.date() + timedelta(days=i)
+                m = [x for x in (self._mesai(b, gun, u) for u in self._adaylar(b)) if x]
+                simdiki = [x[1] for x in m if x[0] <= simdi < x[1]]
+                if simdiki:
+                    return {"acik": True, "metin": f"Şu an açık, kapanış {max(simdiki):%H:%M}"}
+                sonraki = [x[0] for x in m if x[0] > simdi]
+                if sonraki:
+                    ad = {0: "bugün", 1: "yarın"}.get(i, GUN[gun.weekday()] if i < 7 else f"{gun.day} {AY[gun.month - 1]}")
+                    return {"acik": False, "metin": f"Şu an kapalı, açılış {ad} {min(sonraki):%H:%M}"}
+        return {"acik": False, "metin": "Şu an kapalı"}
+
+    # --- izin günleri ---
+    def izin_ekle(self, berber, ilk, son, aciklama, simdi):
+        """Berber (None: bütün dükkân) bu günlerde çalışmaz. O günlerdeki randevulara dokunmaz, listesini döndürür."""
+        if ilk > son or son < simdi.date():
+            raise ValueError("İzin bitişi başlangıçtan önce veya geçmişte olamaz.")
+        if (son - ilk).days > 366:
+            raise ValueError("Bir izin en fazla bir yıl olabilir.")
+        with self.baglan(True) as b:
+            secilen = self._adaylar(b, berber)
+            if not secilen:
+                raise ValueError("Berber bulunamadı.")
+            bas, bit = datetime.combine(ilk, time()), datetime.combine(son + timedelta(days=1), time())
+            etkilenen = []
+            for u in secilen:
+                b.execute("INSERT INTO izin(berber,ilk,son,aciklama) VALUES(?,?,?,?)",
+                          (u, ilk.isoformat(), son.isoformat(), " ".join(str(aciklama or "").split())[:60]))
+                self._teklifi_dusur(b, u, bas, bit, simdi)
+                etkilenen += [dict(r) for r in b.execute(
+                    "SELECT id,ad,telefon,kaynak,hizmetler,baslangic,bitis FROM randevu WHERE berber=? AND durum IN ('aktif','bekliyor')"
+                    " AND baslangic<? AND baslangic>? ORDER BY baslangic", (u, yaz(bit), yaz(max(bas, simdi))))]
+            return etkilenen
+
+    def izin_sil(self, id):
+        with self.baglan(True) as b:
+            return b.execute("DELETE FROM izin WHERE id=?", (id,)).rowcount == 1
+
+    def izinler(self, simdi):
+        with self.baglan() as b:
+            return [dict(r) for r in b.execute(
+                "SELECT i.*,u.ad berber_adi FROM izin i JOIN berber u ON u.id=i.berber WHERE i.son>=? ORDER BY i.ilk,i.berber",
+                (simdi.date().isoformat(),))]
+
+    def kapali_gunler(self, simdi):
+        """Randevu verilen dönemde, normalde açık olduğu hâlde izin yüzünden bütün dükkânın kapalı olduğu günler."""
+        with self.baglan() as b:
+            sonuc, adaylar = [], self._adaylar(b)
+            if not b.execute("SELECT 1 FROM izin WHERE son>=?", (simdi.date().isoformat(),)).fetchone():
+                return []
+            for i in range(self._kural(b, "ufuk") + 1):
+                gun = simdi.date() + timedelta(days=i)
+                if not any(self._mesai(b, gun, u) for u in adaylar) and b.execute(
+                        "SELECT 1 FROM calisma c JOIN berber u ON u.id=c.berber WHERE u.aktif=1 AND c.acik=1 AND c.gun=?",
+                        (gun.weekday(),)).fetchone():
+                    sonuc.append(gun)
+            return sonuc
 
     # --- müsaitlik ---
     @staticmethod
@@ -338,29 +483,56 @@ class Veritabani:
         asil = (r["eski"] or r["id"]) if r else id
         return [x[0] for x in b.execute("SELECT id FROM randevu WHERE id IN (?,?) OR eski=?", (id, asil, asil))]
 
-    def _cakisan(self, b, berber, bas, bit, haric=None, teklif=None):
-        """teklif: bekleme listesinde bu kaydın tuttuğu saat engel sayılmaz."""
+    def _dolular(self, b, berber, bas, bit, haric=None, teklif=None):
+        """Aralığa değen dolu zamanlar: randevu, kapatılmış saat ve bekleme listesi için tutulan saat, (başlangıç, bitiş) metinleri.
+
+        teklif: bekleme listesinde bu kaydın tuttuğu saat engel sayılmaz.
+        """
         p = (berber, yaz(bit), yaz(bas))
         grup = self._grup(b, haric)
-        r = b.execute(f"SELECT 1 FROM randevu WHERE berber=? AND durum IN {DOLDURAN} AND baslangic<? AND bitis>?"
-                      f" AND id NOT IN ({','.join('?' * len(grup))})", (*p, *grup)).fetchone()
-        return bool(r or b.execute("SELECT 1 FROM kapali WHERE berber=? AND baslangic<? AND bitis>?", p).fetchone()
-                    or b.execute("SELECT 1 FROM bekleme WHERE durum='teklif' AND teklif_berber=? AND teklif_bas<?"
-                                 " AND teklif_bit>? AND id IS NOT ?", (*p, teklif)).fetchone())
+        return [tuple(r) for r in b.execute(
+            f"SELECT baslangic,bitis FROM randevu WHERE berber=? AND durum IN {DOLDURAN} AND baslangic<? AND bitis>?"
+            f" AND id NOT IN ({','.join('?' * len(grup))})"
+            " UNION ALL SELECT baslangic,bitis FROM kapali WHERE berber=? AND baslangic<? AND bitis>?"
+            " UNION ALL SELECT teklif_bas,teklif_bit FROM bekleme WHERE durum='teklif' AND teklif_berber=? AND teklif_bas<?"
+            " AND teklif_bit>? AND id IS NOT ?", (*p, *grup, *p, *p, teklif))]
+
+    def _cakisan(self, b, berber, bas, bit, haric=None, teklif=None):
+        return bool(self._dolular(b, berber, bas, bit, haric, teklif))
+
+    @staticmethod
+    def _mesaiye_uymuyor(m, bas, bit):
+        """Saat çalışma saatlerine uygunsa None, değilse nedeni."""
+        if not m:
+            return "kapali_gun"
+        if bas < m[0] or bit > m[1]:
+            return "mesai_disi"
+        return "mola" if m[2] and bas < m[2][1] and bit > m[2][0] else None
 
     def _neden(self, b, berber, bas, sure, simdi, haric=None):
         """Saat bu berberde uygunsa None, değilse nedeni."""
         bit = bas + timedelta(minutes=sure)
         if bas <= simdi:
             return "gecmis"
-        if bas.date() > simdi.date() + timedelta(days=UFUK):
+        if bas.date() > simdi.date() + timedelta(days=self._kural(b, "ufuk")):
             return "uzak"
-        m = self._mesai(b, bas.date(), berber)
-        if not m:
-            return "kapali_gun"
-        if bas < m[0] or bit > m[1]:
-            return "mesai_disi"
-        return "dolu" if self._cakisan(b, berber, bas, bit, haric) else None
+        neden = self._mesaiye_uymuyor(self._mesai(b, bas.date(), berber), bas, bit)
+        # Çalışma saati dışındaki saat de dolu olabilir; berber elle yazarken asıl engel budur
+        return "dolu" if neden != "kapali_gun" and self._cakisan(b, berber, bas, bit, haric) else neden
+
+    def _bos(self, b, berber, gun, sure, simdi, haric=None):
+        """Berberin o günkü boş başlangıç saatleri. Dolu zamanlar tek sorguyla okunur; saat başına sorgu takvim doluyken yavaştı."""
+        m = self._mesai(b, gun, berber)
+        if not m or gun < simdi.date() or gun > simdi.date() + timedelta(days=self._kural(b, "ufuk")):
+            return []
+        dolu, sonuc, an = self._dolular(b, berber, m[0], m[1], haric), [], m[0]
+        while an < m[1]:
+            bit = an + timedelta(minutes=sure)
+            a, z = yaz(an), yaz(bit)
+            if an > simdi and not self._mesaiye_uymuyor(m, an, bit) and not any(x < z and y > a for x, y in dolu):
+                sonuc.append(an)
+            an += timedelta(minutes=ADIM)
+        return sonuc
 
     def _uygun_berber(self, b, bas, sure, simdi, haric=None, berber=None):
         """(boş ilk berber, None) veya (None, neden)"""
@@ -370,7 +542,7 @@ class Veritabani:
             if neden is None:
                 return u, None
             nedenler.append(neden)
-        return None, next((n for n in ("dolu", "mesai_disi", "gecmis", "uzak") if n in nedenler), "kapali_gun")
+        return None, next((n for n in ("dolu", "mola", "mesai_disi", "gecmis", "uzak") if n in nedenler), "kapali_gun")
 
     def uygun_berber(self, bas, sure, simdi, haric=None, berber=None):
         with self.baglan() as b:
@@ -378,15 +550,17 @@ class Veritabani:
 
     def bos_saatler(self, gun, sure, simdi, haric=None, berber=None):
         with self.baglan() as b:
-            sonuc = set()
-            for u in self._adaylar(b, berber):
-                m = self._mesai(b, gun, u)
-                an = m and m[0]
-                while m and an < m[1]:
-                    if an not in sonuc and self._neden(b, u, an, sure, simdi, haric) is None:
-                        sonuc.add(an)
-                    an += timedelta(minutes=ADIM)
-            return sorted(sonuc)
+            return sorted({an for u in self._adaylar(b, berber) for an in self._bos(b, u, gun, sure, simdi, haric)})
+
+    def ilk_bos_gun(self, gun, sure, simdi, haric=None, berber=None, yon=1):
+        """gun'den başlayarak (yon -1 ise geriye) boş yeri olan ilk gün ve saatleri; yoksa (None, [])."""
+        with self.baglan() as b:
+            adaylar, son = self._adaylar(b, berber), simdi.date() + timedelta(days=self._kural(b, "ufuk"))
+            while simdi.date() <= gun <= son:
+                if bos := {an for u in adaylar for an in self._bos(b, u, gun, sure, simdi, haric)}:
+                    return gun, sorted(bos)
+                gun += timedelta(days=yon)
+        return None, []
 
     # --- müşteri defteri ---
     @staticmethod
@@ -411,7 +585,9 @@ class Veritabani:
         with self.baglan() as b:
             liste = [dict(r) for r in b.execute(
                 "SELECT m.id,m.ad,m.telefon,m.notu,m.oturum,EXISTS(SELECT 1 FROM engel e WHERE e.oturum=m.oturum) engelli,COUNT(CASE WHEN r.durum IN ('aktif','tamam') THEN 1 END) randevu,"
-                " COUNT(CASE WHEN r.durum='gelmedi' THEN 1 END) gelmedi"
+                " COUNT(CASE WHEN r.durum='gelmedi' THEN 1 END) gelmedi,"
+                " MAX(CASE WHEN r.durum IN ('aktif','tamam') THEN r.baslangic END) son,"
+                " COALESCE(SUM(CASE WHEN r.durum IN ('aktif','tamam') THEN r.fiyat END),0) harcama"
                 " FROM musteri m LEFT JOIN randevu r ON r.musteri=m.id GROUP BY m.id")]
         aranan, rakam = sade(str(ara)), re.sub(r"\D", "", str(ara))
         return sorted((m for m in liste if aranan in sade(m["ad"]) or (rakam and rakam in (m["telefon"] or ""))),
@@ -462,6 +638,18 @@ class Veritabani:
                 "SELECT r.id,r.hizmetler,r.fiyat,r.baslangic,r.durum,u.ad berber_adi FROM randevu r"
                 " JOIN berber u ON u.id=r.berber WHERE r.musteri=? ORDER BY r.baslangic DESC LIMIT 50", (id,))]
 
+    def musteri_duzelt(self, id, ad, telefon, simdi):
+        """Adı ve telefonu düzeltir; gelecek randevularında da yeni hâli görünür. Geçmiş kayıtlar olduğu gibi kalır."""
+        ad, telefon = " ".join(str(ad or "").split()), telefon_duzelt(telefon)
+        if not 2 <= len(ad) <= 40:
+            raise ValueError("Müşteri adı 2-40 harf olmalı.")
+        with self.baglan(True) as b:
+            if not b.execute("UPDATE musteri SET ad=?,telefon=? WHERE id=?", (ad, telefon, id)).rowcount:
+                return False
+            b.execute("UPDATE randevu SET ad=?,telefon=? WHERE musteri=? AND durum IN ('aktif','bekliyor') AND baslangic>?",
+                      (ad, telefon, id, yaz(simdi)))
+            return True
+
     def musteri_notu(self, id, notu):
         with self.baglan(True) as b:
             b.execute("UPDATE musteri SET notu=? WHERE id=?", (str(notu).strip()[:500], id))
@@ -486,11 +674,18 @@ class Veritabani:
 
     def _onay_sonu(self, b, berber, bas, simdi):
         """Süre yalnızca berberin çalıştığı saatlerde işler; gece gelen istek sabah da yanıtlanabilir."""
-        for g in range(UFUK + 1):
+        for g in range(self._kural(b, "ufuk") + 1):
             m = self._mesai(b, simdi.date() + timedelta(days=g), berber)
             if m and simdi < m[1]:
                 return yaz(min(max(simdi, m[0]) + timedelta(minutes=ONAY_SURESI), bas))
         return yaz(bas)
+
+    def _sik_gelmeyen(self, b, oturum):
+        """Haber vermeden gelmeyen müşterinin yeni randevusu, berber isterse, "önce bana sor" kapalıyken de onaya düşer."""
+        sinir = self._kural(b, "gelmeyen_siniri")
+        return bool(sinir) and b.execute(
+            "SELECT COUNT(*) FROM randevu WHERE durum='gelmedi' AND (oturum=? OR musteri=(SELECT id FROM musteri WHERE oturum=?))",
+            (oturum, oturum)).fetchone()[0] >= sinir
 
     def randevu_olustur(self, oturum, ad, telefon, hizmetler, bas, simdi, degisen=None, berber=None):
         """Müşterinin onayladığı randevuyu yazar. degisen verilirse o randevunun yerine geçer."""
@@ -509,22 +704,22 @@ class Veritabani:
         asil = eski and (eski["eski"] or (eski["id"] if eski["durum"] == "aktif" else None))
         if asil:
             r = b.execute("SELECT * FROM randevu WHERE id=?", (asil,)).fetchone()
-            if self.gec_mi(r, simdi):
+            if self.gec_mi(r, simdi, b):
                 raise Gec
         secilen, neden = self._uygun_berber(b, bas, sure, simdi, degisen, berber)
         if neden:
             raise Dolu
-        onayli = self._ayar(b, "once_sor", "0") == "1"
+        onayli = self._ayar(b, "once_sor", "0") == "1" or self._sik_gelmeyen(b, oturum)
         if not eski:
             sayi = dict(b.execute("SELECT durum,COUNT(*) FROM randevu WHERE oturum=? AND baslangic>?"
                                   " AND durum IN ('aktif','bekliyor') GROUP BY durum", (oturum, yaz(simdi))).fetchall())
             if sum(sayi.values()) >= EN_COK_RANDEVU or (onayli and sayi.get("bekliyor", 0) >= EN_COK_ISTEK):
                 raise Sinir
         else:
-            b.execute("UPDATE randevu SET durum='iptal' WHERE durum='bekliyor' AND (id=? OR eski=?)",
+            b.execute("UPDATE randevu SET durum='iptal',iptal_eden='degisti' WHERE durum='bekliyor' AND (id=? OR eski=?)",
                       (eski["id"], asil or eski["id"]))
             if asil and not onayli:
-                b.execute("UPDATE randevu SET durum='iptal' WHERE id=? AND durum='aktif'", (asil,))
+                b.execute("UPDATE randevu SET durum='iptal',iptal_eden='degisti' WHERE id=? AND durum='aktif'", (asil,))
         durum = "bekliyor" if onayli else "aktif"
         id = self._ekle(
             b, berber=secilen, musteri=self._musteri(b, ad, telefon, oturum), oturum=oturum, ad=ad,
@@ -578,7 +773,7 @@ class Veritabani:
         zaman = f"{acik_tarih(r['baslangic'])}, {r['hizmetler']}"
         if onay:
             if r["eski"]:
-                b.execute("UPDATE randevu SET durum='iptal' WHERE id=? AND durum='aktif'", (r["eski"],))
+                b.execute("UPDATE randevu SET durum='iptal',iptal_eden='degisti' WHERE id=? AND durum='aktif'", (r["eski"],))
             self._bildir(b, r["oturum"], f"{id}:onay", f"Randevunuz onaylandı: {zaman}. Görüşmek üzere.", simdi, id)
             return True
         eski_duruyor = r["eski"] and b.execute("SELECT 1 FROM randevu WHERE id=? AND durum='aktif'", (r["eski"],)).fetchone()
@@ -605,7 +800,9 @@ class Veritabani:
         with self.baglan() as b:
             return [dict(r) for r in b.execute(
                 "SELECT r.*,u.ad berber_adi FROM randevu r JOIN berber u ON u.id=r.berber"
-                " WHERE r.oturum=? AND r.durum IN ('aktif','bekliyor') AND r.baslangic>? ORDER BY r.baslangic,r.id",
+                " WHERE r.oturum=? AND r.durum IN ('aktif','bekliyor')"
+                # Berber geciktiyse randevu, yaklaşık yeni saatine kadar hâlâ gelecektedir
+                " AND strftime('%Y-%m-%dT%H:%M',r.baslangic,'+'||r.gecikme||' minutes')>? ORDER BY r.baslangic,r.id",
                 (oturum, yaz(simdi)))]
 
     def musteri_karti(self, oturum, simdi):
@@ -617,10 +814,67 @@ class Veritabani:
                 " WHERE r.oturum=? AND r.durum IN ('aktif','tamam') AND r.baslangic<=? ORDER BY r.baslangic DESC LIMIT 30",
                 (oturum, yaz(simdi)))]}
 
-    @staticmethod
-    def gec_mi(r, simdi):
-        """Onaylanmış randevuya çok az kaldıysa müşteri artık değiştiremez."""
-        return r["durum"] == "aktif" and oku(r["baslangic"]) - simdi < timedelta(minutes=IPTAL_SINIRI)
+    def gec_mi(self, r, simdi, b=None):
+        """Onaylanmış randevuya çok az kaldıysa müşteri artık değiştiremez. Geciken dükkânsa bu sınır aranmaz."""
+        if r["durum"] != "aktif" or r["gecikme"]:
+            return False
+        sinir = self._kural(b, "iptal_siniri") if b else self.kural("iptal_siniri")
+        return oku(r["baslangic"]) - simdi < timedelta(minutes=sinir)
+
+    def gelecek(self, simdi, gun=31):
+        """Önümüzdeki günlerin kesinleşmiş randevuları, sırayla."""
+        with self.baglan() as b:
+            son = simdi.date() + timedelta(days=max(gun, self._kural(b, "ufuk") + 1))
+            return [dict(r) for r in b.execute(
+                "SELECT r.*,u.ad berber_adi FROM randevu r JOIN berber u ON u.id=r.berber WHERE r.durum='aktif' AND r.baslangic>?"
+                " AND r.baslangic<? ORDER BY r.baslangic,r.berber", (yaz(simdi), yaz(datetime.combine(son, time()))))]
+
+    # --- berber gecikince: bugünün kalan randevularına yansıması ---
+    def gecikme_plani(self, berber, dk, simdi, uygula=False):
+        """Berber dk dakika geride kalınca bugünkü randevuların ne kadar kayacağı.
+
+        Gecikme, randevuların arasındaki boşluklarda erir: her randevu ya kendi saatinde ya da bir önceki bitince başlar.
+        uygula: kaymayı kaydeder ve değişen müşterilere haber yazar. dk=0 gecikmenin bittiğini bildirir. Takvimdeki saatler değişmez.
+        """
+        if not 0 <= dk <= 240:
+            raise ValueError("Gecikme 0 ile 240 dakika arasında olmalı.")
+        yarin = yaz(datetime.combine(simdi.date() + timedelta(days=1), time()))
+        with self.baglan(True) as b:
+            if berber not in self._adaylar(b):
+                raise ValueError("Berber bulunamadı.")
+            sonuc, musait = [], None  # musait: berberin bir sonraki müşteriye geçebileceği an
+            for r in b.execute("SELECT * FROM randevu WHERE berber=? AND durum IN ('aktif','tamam') AND baslangic>=? AND baslangic<? ORDER BY baslangic",
+                               (berber, yaz(datetime.combine(simdi.date(), time())), yarin)).fetchall():
+                bas, bit, gec = oku(r["baslangic"]), oku(r["bitis"]), timedelta(minutes=r["gecikme"])
+                if r["durum"] == "tamam" or bit + gec <= simdi:  # bitti; yeni bittiyse geciken odur
+                    if simdi - timedelta(minutes=SON_MUSTERI) <= min(bit, simdi):
+                        musait = simdi + timedelta(minutes=dk)
+                    continue
+                if bas + gec <= simdi:  # şu an koltukta olan
+                    musait = max(bit + timedelta(minutes=dk), simdi)
+                    continue
+                # Buraya saati geçtiği hâlde gecikme yüzünden bekleyenler de gelir. dk=0: herkes yeniden saatinde
+                yeni = bas if not dk else max(bas + timedelta(minutes=dk) if musait is None else max(bas, musait), simdi)
+                musait = yeni + (bit - bas)
+                kayma = int((yeni - bas).total_seconds() // 60)
+                kayma = kayma if kayma >= GECIKME_EN_AZ else 0
+                if not kayma and not r["gecikme"]:
+                    continue
+                degisti = kayma != r["gecikme"] and (not kayma or abs(kayma - r["gecikme"]) >= GECIKME_EN_AZ)
+                saat = f"{bas + timedelta(minutes=kayma):%H:%M}"
+                sonuc.append({"id": r["id"], "ad": r["ad"], "telefon": r["telefon"], "hizmetler": r["hizmetler"], "saat": f"{bas:%H:%M}",
+                              "kayma": kayma, "yeni_saat": saat, "haber": bool(r["oturum"]) and degisti, "botsuz": not r["oturum"]})
+                if uygula and degisti:
+                    b.execute("UPDATE randevu SET gecikme=? WHERE id=?", (kayma, r["id"]))
+                    # Henüz gitmemiş eski gecikme haberi artık yanlıştır; müşteri yalnızca sonuncuyu alır
+                    b.execute("DELETE FROM bildirim WHERE randevu=? AND gonderildi=0 AND anahtar LIKE ?", (r["id"], f"{r['id']}:dalga:%"))
+                    self._bildir(b, r["oturum"], f"{r['id']}:dalga:{secrets.token_hex(6)}",
+                                 f"Dükkânda yaklaşık {kayma} dakikalık gecikme var. Bugün {bas:%H:%M} randevunuz yaklaşık {saat} gibi "
+                                 "başlayacak. Uymuyorsa buradan değiştirebilir veya iptal edebilirsiniz." if kayma else
+                                 f"Dükkândaki gecikme kapandı. Bugün {bas:%H:%M} randevunuz "
+                                 + ("için sıra size geldi, bekliyoruz." if bas <= simdi else "saatinde başlayacak."),
+                                 simdi, r["id"], yaz(max(bas + timedelta(minutes=kayma), simdi + timedelta(minutes=15))))
+            return sonuc
 
     def gecikme_bildir(self, oturum, mesaj, dk, simdi):
         """Müşterinin bugünkü randevusuna geç kalacağını esnafa iletir; randevusu yoksa None döner."""
@@ -643,9 +897,9 @@ class Veritabani:
                           (id, oturum)).fetchone()
             if not r:
                 return False
-            if self.gec_mi(r, simdi):
+            if self.gec_mi(r, simdi, b):
                 raise Gec
-            b.execute("UPDATE randevu SET durum='iptal' WHERE id=? OR (eski=? AND durum='bekliyor')", (id, id))
+            b.execute("UPDATE randevu SET durum='iptal',iptal_eden='musteri' WHERE id=? OR (eski=? AND durum='bekliyor')", (id, id))
             self._bildir(b, "esnaf", f"{id}:musteri_iptal", f"Müşteri iptal etti: {acik_tarih(r['baslangic'])}, {r['ad']}, "
                          f"{r['hizmetler']}", simdi, id)
             return True
@@ -655,7 +909,7 @@ class Veritabani:
             r = b.execute("SELECT * FROM randevu WHERE id=? AND durum='aktif'", (id,)).fetchone()
             if not r:
                 return False
-            b.execute("UPDATE randevu SET durum='iptal' WHERE id=?", (id,))
+            b.execute("UPDATE randevu SET durum='iptal',iptal_eden='esnaf' WHERE id=? OR (eski=? AND durum='bekliyor')", (id, id))
             self._bildir(b, r["oturum"], f"{id}:esnaf_iptal", f"Üzgünüz, {acik_tarih(r['baslangic'])} randevunuz "
                          f"({r['hizmetler']}) dükkân tarafından iptal edildi. Yeni bir saat için yazabilirsiniz.", simdi, id)
             return True
@@ -671,7 +925,7 @@ class Veritabani:
             if not liste or None in liste:
                 return []
             for r in liste:
-                b.execute("UPDATE randevu SET durum='iptal' WHERE id=?", (r["id"],))
+                b.execute("UPDATE randevu SET durum='iptal',iptal_eden='geri' WHERE id=?", (r["id"],))
                 # Bu randevuyla açılmış, başka kaydı olmayan müşteri de defterden çıkar ("Yasine" gibi yanlış bir ad kalmasın)
                 if b.execute("SELECT 1 FROM musteri m WHERE id=? AND oturum IS NULL AND telefon IS NULL AND notu='' AND NOT EXISTS"
                              " (SELECT 1 FROM randevu WHERE musteri=m.id AND id<>?)", (r["musteri"], r["id"])).fetchone():
@@ -707,8 +961,8 @@ class Veritabani:
             self._teklifi_dusur(b, r["berber"], bas, bit, simdi)
             if self._cakisan(b, r["berber"], bas, bit, id):
                 raise Dolu
-            b.execute("UPDATE randevu SET durum='iptal' WHERE id=? OR (eski=? AND durum='bekliyor')", (id, id))
-            alan = {k: r[k] for k in r.keys() if k not in ("id", "eski", "son_onay")}
+            b.execute("UPDATE randevu SET durum='iptal',iptal_eden='degisti' WHERE id=? OR (eski=? AND durum='bekliyor')", (id, id))
+            alan = {k: r[k] for k in r.keys() if k not in ("id", "eski", "son_onay", "gecikme", "iptal_eden")}
             yeni = self._ekle(b, **{**alan, "baslangic": yaz(bas), "bitis": yaz(bit), "olusturma": yaz(simdi)})
             self._bildir(b, r["oturum"], f"{yeni}:esnaf_tasi", f"{acik_tarih(r['baslangic'])} randevunuz ({r['hizmetler']}) dükkân "
                          f"tarafından {acik_tarih(yaz(bas))} saatine alındı. Uymuyorsa buradan değiştirebilirsiniz.", simdi, yeni)
@@ -760,19 +1014,40 @@ class Veritabani:
         """Randevudan 24 ve 1 saat önce haber. Bilgisayar kapalıyken vakti geçen hatırlatma üretilmez."""
         with self.baglan(True) as b:
             for saat, pencere, soz in ((24, 4 * 60, "yarın"), (1, 30, "yaklaşık bir saat sonra")):
-                if saat == 24 and self._sessiz(simdi):
+                if not self._kural(b, f"hatirlat_{saat}") or (saat == 24 and self._sessiz(simdi)):
                     continue
+                ust, alt = simdi + timedelta(hours=saat), simdi + timedelta(hours=saat, minutes=-pencere)
                 for r in b.execute(
                         "SELECT * FROM randevu WHERE durum='aktif' AND oturum IS NOT NULL AND baslangic<=? AND baslangic>?",
-                        (yaz(simdi + timedelta(hours=saat)),
-                         yaz(simdi + timedelta(hours=saat, minutes=-pencere)))).fetchall():
+                        (yaz(ust), yaz(alt - timedelta(minutes=240)))).fetchall():
+                    an = oku(r["baslangic"]) + timedelta(minutes=r["gecikme"])  # gecikme haberi verildiyse yeni tahmine göre
                     # Randevu zaten bu süreden daha yakına alınmışsa hemen hatırlatmanın anlamı yok
-                    if (r["olusturma"] or "") > yaz(oku(r["baslangic"]) - timedelta(hours=saat)):
+                    if not alt < an <= ust or (r["olusturma"] or "") > yaz(oku(r["baslangic"]) - timedelta(hours=saat)):
                         continue
                     self._bildir(b, r["oturum"], f"{r['id']}:hatirlat{saat}",
                                  f"Hatırlatma: {soz} randevunuz var. {acik_tarih(r['baslangic'])}, {r['hizmetler']}."
+                                 + (f" Gecikme nedeniyle yaklaşık {an:%H:%M} gibi başlayacak." if r["gecikme"] else "")
                                  + (" Gelemeyecekseniz \"iptal\" yazmanız yeterli." if saat == 24 else ""),
-                                 simdi, r["id"], r["baslangic"])
+                                 simdi, r["id"], yaz(an))
+
+    def sabah_ozeti(self, simdi):
+        """Berber açtıysa, dükkân açılmadan en çok bir saat önce günün özeti. Günde bir kez yazılır."""
+        with self.baglan(True) as b:
+            if not self._kural(b, "sabah_ozeti"):  # berberin kendi istediği haber; erken açan dükkânda sessiz saate takılmaz
+                return
+            m = [x for x in (self._mesai(b, simdi.date(), u) for u in self._adaylar(b)) if x]
+            if not m or not min(x[0] for x in m) - timedelta(hours=1) <= simdi < min(x[0] for x in m) + timedelta(hours=1):
+                return
+            gun = simdi.date().isoformat()
+            liste = b.execute("SELECT * FROM randevu WHERE durum IN ('aktif','bekliyor') AND substr(baslangic,1,10)=? AND baslangic>?"
+                              " ORDER BY baslangic", (gun, yaz(simdi))).fetchall()
+            kesin = [r for r in liste if r["durum"] == "aktif"]
+            metin = "Günaydın. " + (f"Bugün {len(kesin)} randevu var, toplam {sum(r['fiyat'] for r in kesin)} TL. İlk müşteri: "
+                                    f"{kesin[0]['baslangic'][11:]} {kesin[0]['ad']}, {kesin[0]['hizmetler']}." if kesin
+                                    else "Bugün için henüz randevu yok.")
+            if len(liste) > len(kesin):
+                metin += f" Onayınızı bekleyen {len(liste) - len(kesin)} istek var."
+            self._bildir(b, "esnaf", f"ozet:{gun}", metin, simdi, son=yaz(simdi + timedelta(hours=3)))
 
     # --- bekleme listesi ---
     def _teklifi_dusur(self, b, berber, bas, bit, simdi):
@@ -840,11 +1115,9 @@ class Veritabani:
         sure = sum(h["sure"] for h in hizmetler)
         gun, gecilen = datetime.fromisoformat(w["gun"]).date(), w["gecilen"].split()
         for u in self._adaylar(b, w["berber"]):
-            m = self._mesai(b, gun, u)
-            an = m and m[0]
-            while m and an < m[1]:
+            for an in self._bos(b, u, gun, sure, simdi):
                 if w["en_erken"] <= an.strftime("%H:%M") <= w["en_gec"] and yaz(an) not in gecilen \
-                        and an - simdi >= timedelta(minutes=TEKLIF_EN_AZ) and self._neden(b, u, an, sure, simdi) is None:
+                        and an - simdi >= timedelta(minutes=TEKLIF_EN_AZ):
                     son = simdi + timedelta(minutes=TEKLIF_SURESI)
                     b.execute("UPDATE bekleme SET durum='teklif',teklif_berber=?,teklif_bas=?,teklif_bit=?,teklif_son=?"
                               " WHERE id=?", (u, yaz(an), yaz(an + timedelta(minutes=sure)), yaz(son), w["id"]))
@@ -853,7 +1126,6 @@ class Veritabani:
                                  f"Beklediğiniz yer açıldı: {acik_tarih(yaz(an))}, {adlar}. Saat {son:%H:%M}'e kadar sizin "
                                  "için tutuyorum. İstiyorsanız \"evet\", istemiyorsanız \"hayır\" yazın.", simdi, son=yaz(son))
                     return
-                an += timedelta(minutes=ADIM)
 
     def teklif(self, oturum, simdi):
         """Müşterinin geçerli teklifi; yoksa son iki saatte süresi dolmuş olanı."""
@@ -929,17 +1201,7 @@ class Veritabani:
         hedef = klasor / f"randevu-{simdi:%Y-%m-%d}.db"
         if hedef.exists():
             return None
-        gecici = hedef.with_suffix(".yarim")
-        gecici.unlink(missing_ok=True)
-        kaynak, kopya = sqlite3.connect(self.yol), sqlite3.connect(gecici)
-        try:
-            kaynak.backup(kopya)
-            if kopya.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                raise sqlite3.DatabaseError("yedek bozuk")
-        finally:
-            kaynak.close()
-            kopya.close()
-        gecici.replace(hedef)
+        self._kopyala(hedef)
         for e in sorted(klasor.glob("randevu-????-??-??.db"))[:-YEDEK_SAYISI]:
             e.unlink()
         return hedef
@@ -948,7 +1210,9 @@ class Veritabani:
     def ozet(self, gun):
         """Bugün ekranı: günün randevuları, tüm bekleyen istekler ve günün toplamı."""
         sorgu = ("SELECT r.id,r.berber,u.ad berber_adi,r.ad,r.telefon,r.hizmetler,r.fiyat,r.baslangic,r.bitis,r.durum,"
-                 "r.musteri,r.kaynak,r.eski,r.son_onay,(SELECT baslangic FROM randevu WHERE id=r.eski) eski_baslangic FROM randevu r JOIN berber u ON u.id=r.berber WHERE ")
+                 "r.musteri,r.kaynak,r.eski,r.son_onay,r.gecikme,r.olusturma,m.notu,(SELECT COUNT(*) FROM randevu g WHERE g.musteri=r.musteri"
+                 " AND g.durum='gelmedi') gelmedi,(SELECT baslangic FROM randevu WHERE id=r.eski) eski_baslangic FROM randevu r"
+                 " JOIN berber u ON u.id=r.berber LEFT JOIN musteri m ON m.id=r.musteri WHERE ")
         bas, son = yaz(datetime.combine(gun, time())), yaz(datetime.combine(gun + timedelta(days=1), time()))
         with self.baglan() as b:
             randevular = [dict(r) for r in b.execute(
@@ -971,10 +1235,100 @@ class Veritabani:
                 a, z = yaz(an), yaz(an + timedelta(minutes=ADIM))
                 r = next((r for r in randevular if r["baslangic"] < z and r["bitis"] > a), None)
                 k = any(x["baslangic"] < z and x["bitis"] > a for x in kapali)
-                durum = ("bekliyor" if r["durum"] == "bekliyor" else "randevu") if r else "dolu" if k else "bos"
+                mola = m[2] and an < m[2][1] and an + timedelta(minutes=ADIM) > m[2][0]
+                durum = ("bekliyor" if r["durum"] == "bekliyor" else "randevu") if r else "dolu" if k else "mola" if mola else "bos"
                 kutular.append({"saat": a[11:], "durum": durum, "ad": r["ad"] if r else None})
                 an += timedelta(minutes=ADIM)
-            return {"acik": bool(m), "kutular": kutular}
+            izin = b.execute("SELECT aciklama FROM izin WHERE berber=? AND ilk<=? AND son>=?",
+                             (berber, gun.isoformat(), gun.isoformat())).fetchone()
+            return {"acik": bool(m), "kutular": kutular, "izin": izin and (izin["aciklama"] or "İzinli"),
+                    "acilis": m and f"{m[0]:%H:%M}", "kapanis": m and f"{m[1]:%H:%M}"}
+
+    def gunler(self, ilk, adet, berber=None):
+        """Takvim şeridi: her günün randevu sayısı, tutarı ve açık olup olmadığı."""
+        with self.baglan() as b:
+            son = ilk + timedelta(days=adet)
+            sayi = {r["gun"]: r for r in b.execute(
+                "SELECT substr(baslangic,1,10) gun,COUNT(*) sayi,SUM(CASE WHEN durum='bekliyor' THEN 1 ELSE 0 END) bekleyen,"
+                f" SUM(CASE WHEN durum='bekliyor' THEN 0 ELSE fiyat END) toplam FROM randevu WHERE durum IN {DOLDURAN}"
+                " AND baslangic>=? AND baslangic<? AND (? IS NULL OR berber=?) GROUP BY gun",
+                (ilk.isoformat(), son.isoformat(), berber, berber))}
+            sonuc = []
+            for i in range(adet):
+                g = ilk + timedelta(days=i)
+                r = sayi.get(g.isoformat())
+                sonuc.append({"tarih": g.isoformat(), "acik": any(self._mesai(b, g, u) for u in self._adaylar(b, berber)),
+                              **({k: r[k] for k in ("sayi", "bekleyen", "toplam")} if r else dict.fromkeys(("sayi", "bekleyen", "toplam"), 0))})
+            return sonuc
+
+    # --- rapor ---
+    def rapor(self, ilk, son):
+        """İki gün (dahil) arasının özeti. Ciro, onaylı ve gelinmiş randevuların fiyatıdır; gelmeyen ve iptal sayılmaz."""
+        if not 0 <= (son - ilk).days <= 366:
+            raise ValueError("Rapor en fazla bir yıllık olabilir.")
+        alt, ust = ilk.isoformat(), (son + timedelta(days=1)).isoformat()
+        gunler = [ilk + timedelta(days=i) for i in range((son - ilk).days + 1)]
+        with self.baglan() as b:
+            hepsi = b.execute("SELECT r.*,u.ad berber_adi FROM randevu r JOIN berber u ON u.id=r.berber WHERE r.baslangic>=? AND r.baslangic<?",
+                              (alt, ust)).fetchall()
+            gelen = [r for r in hepsi if r["durum"] in ("aktif", "tamam")]
+            gelmeyen = [r for r in hepsi if r["durum"] == "gelmedi"]
+            gunluk = {g.isoformat(): {"tarih": g.isoformat(), "ciro": 0, "sayi": 0} for g in gunler}
+            hizmet, berber, saatler, kaynak = {}, {}, {}, {}
+            for r in gelen:
+                an = oku(r["baslangic"])
+                for grup, ad in ((gunluk, r["baslangic"][:10]), (berber, r["berber_adi"])):
+                    g = grup.setdefault(ad, {"ad": ad, "ciro": 0, "sayi": 0})
+                    g["ciro"] += r["fiyat"]
+                    g["sayi"] += 1
+                for ad in r["hizmetler"].split(" + "):
+                    hizmet[ad] = hizmet.get(ad, 0) + 1
+                saatler[an.weekday(), an.hour] = saatler.get((an.weekday(), an.hour), 0) + 1
+                kaynak[r["kaynak"]] = kaynak.get(r["kaynak"], 0) + 1
+            # Doluluk: ayrılan süre / çalışılan süre. Mola, izin ve kapatılmış saatler çalışma süresinden düşülür
+            dakika = lambda a, z: max(0, int((z - a).total_seconds() // 60))  # noqa: E731
+            acik = 0
+            for u in self._adaylar(b):
+                kapali = [(oku(r["baslangic"]), oku(r["bitis"])) for r in b.execute(
+                    "SELECT * FROM kapali WHERE berber=? AND baslangic<? AND bitis>?", (u, ust, alt))]
+                calisma = {r["gun"]: r for r in b.execute("SELECT * FROM calisma WHERE berber=? AND acik=1", (u,))}
+                izin = [(r["ilk"], r["son"]) for r in b.execute("SELECT * FROM izin WHERE berber=?", (u,))]
+                for g in gunler:
+                    c = calisma.get(g.weekday())
+                    if not c or any(i <= g.isoformat() <= s for i, s in izin):
+                        continue
+                    an = lambda s, g=g: datetime.combine(g, time.fromisoformat(s))  # noqa: E731
+                    a, z = an(c["acilis"]), an(c["kapanis"])
+                    acik += dakika(a, z) - (dakika(an(c["mola_bas"]), an(c["mola_bit"])) if c["mola_bas"] else 0)
+                    acik -= sum(dakika(max(a, x), min(z, y)) for x, y in kapali if x < z and y > a)
+            ayrilan = sum(dakika(oku(r["baslangic"]), oku(r["bitis"])) for r in gelen)
+            # Bu dönemden önce hiç gelmemiş müşteriler yenidir
+            kisiler = {r["musteri"] for r in gelen if r["musteri"]}
+            eski = {r[0] for r in b.execute("SELECT DISTINCT musteri FROM randevu WHERE musteri IS NOT NULL AND durum IN ('aktif','tamam')"
+                                            " AND baslangic<?", (alt,))}
+            sirali = lambda s: sorted(s, key=lambda x: (-x["sayi"], x["ad"]))  # noqa: E731
+            return {"ilk": alt, "son": son.isoformat(), "ciro": sum(r["fiyat"] for r in gelen), "sayi": len(gelen),
+                    "gelmeyen": len(gelmeyen), "gelmeyen_tutar": sum(r["fiyat"] for r in gelmeyen),
+                    "iptal_musteri": sum(r["iptal_eden"] == "musteri" for r in hepsi if r["durum"] == "iptal"),
+                    "iptal_esnaf": sum(r["iptal_eden"] == "esnaf" for r in hepsi if r["durum"] == "iptal"),
+                    "doluluk": min(100, round(100 * ayrilan / acik)) if acik > 0 else None,
+                    "yeni_musteri": len(kisiler - eski), "eski_musteri": len(kisiler & eski),
+                    "gunluk": [{k: g[k] for k in ("tarih", "ciro", "sayi")} for g in gunluk.values()],
+                    "hizmetler": sirali([{"ad": k, "sayi": v} for k, v in hizmet.items()]), "berberler": sirali(berber.values()),
+                    "saatler": [{"gun": g, "saat": s, "sayi": n} for (g, s), n in sorted(saatler.items())], "kaynak": kaynak}
+
+    def disa_aktar(self, ilk, son):
+        """Rapor dönemindeki bütün randevular, tablo programında açılacak satırlar hâlinde."""
+        durum = {"aktif": "onaylı", "bekliyor": "onay bekliyor", "tamam": "geldi", "gelmedi": "gelmedi", "iptal": "iptal",
+                 "reddedildi": "reddedildi"}
+        kaynak = {"bot": "sohbet", "esnaf": "berber ekledi", "kapi": "kapıdan"}
+        with self.baglan() as b:
+            return [["Tarih", "Başlangıç", "Bitiş", "Müşteri", "Telefon", "İşlem", "Tutar (TL)", "Berber", "Durum", "Kaynak"]] + [
+                [r["baslangic"][:10], r["baslangic"][11:], r["bitis"][11:], r["ad"], r["telefon"] or "", r["hizmetler"], r["fiyat"],
+                 r["berber_adi"], durum[r["durum"]], kaynak[r["kaynak"]]] for r in b.execute(
+                    "SELECT r.*,u.ad berber_adi FROM randevu r JOIN berber u ON u.id=r.berber WHERE r.baslangic>=? AND r.baslangic<?"
+                    " AND (r.iptal_eden IS NULL OR r.iptal_eden NOT IN ('degisti','geri')) ORDER BY r.baslangic",
+                    (ilk.isoformat(), (son + timedelta(days=1)).isoformat()))]
 
     def araliktaki_randevular(self, berber, bas, bit):
         with self.baglan() as b:

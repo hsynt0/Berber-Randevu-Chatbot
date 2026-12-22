@@ -13,6 +13,7 @@ Berber dükkânları için Türkçe konuşarak randevu alan bir chatbot. Müşte
 - Randevudan 24 saat ve 1 saat önce hatırlatma
 - Saatleri, hizmetleri ve onayı düğmelerle seçebilme
 - "Her zamankinden olsun", "geçen seferki gibi" gibi isteklerle önceki işlemi tekrar seçme
+- Randevuyu kendi takvimine ekleme ve kayıtlı bilgilerini sohbetten silme
 
 **Berber**
 - Telefondan açılan berber ekranı: günün randevuları, onay bekleyenler ve günün toplamı
@@ -22,6 +23,9 @@ Berber dükkânları için Türkçe konuşarak randevu alan bir chatbot. Müşte
 - Kapıdan gelen müşteriyi ve telefonla arayanı elle ekleme
 - Müşteri defteri: ziyaret geçmişi, gelmeme sayısı ve berberin notu
 - Sık sorulan sorulara berberin kendi yazdığı cevaplar
+- Saat çizelgesi, izin günleri ve mola saatleri
+- Gecikince yalnızca saati değişen müşterilere, berber onaylayınca haber gönderme
+- Rapor: kazanç, doluluk, yoğun saatler ve gelmeyenler
 
 **Berber, Telegram'dan yazarak**
 - "Ahmet'e yarın saat üçe saç kesimi yaz"
@@ -121,6 +125,14 @@ Ekranda yazan adresi telefonda açın. Windows güvenlik duvarı sorarsa yalnız
 
 Eski bir güne dönmek için sunucuyu kapatın, `yedek/randevu/` içindeki dosyayı `randevu.db` adıyla kopyalayın.
 
+## Testler
+
+```powershell
+.\.venv\Scripts\python -m unittest
+```
+
+202 otomatik test vardır. Testler geçici veritabanı kullanır, `randevu.db` dosyasına dokunmaz ve yapay zekânın açık olmasını gerektirmez.
+
 ## Geliştirme durumu
 
 Uygulama çalışır durumda, ancak henüz bitmiş bir ürün değil:
@@ -130,8 +142,8 @@ Uygulama çalışır durumda, ancak henüz bitmiş bir ürün değil:
 - **Telegram mesajları Telegram'dan geçer.** Yapay zekâ ve veritabanı yereldir, ama Telegram'dan yazılan mesajlar Telegram'ın sunucularından gelir.
 - **İnternete açık kullanım için hazır değil.** Telefondan erişim yalnızca aynı Wi-Fi ağında ve şifresiz bağlantıyla çalışır.
 
-Planlanan geliştirmeler arasında berber geciktiğinde sonraki müşterilere otomatik haber verilmesi ve gerçek kullanıcılarla deneme var.
+Planlanan geliştirmeler arasında gerçek bir dükkânda deneme ve WhatsApp desteği var.
 
 ## Kişisel veriler
 
-Müşterinin adı, isteğe bağlı telefonu ve randevu geçmişi saklanır. Ses kayıtları yazıya çevrildikten hemen sonra atılır. Müşteriler gizlilik metnini sohbet sayfasında ve Telegram'da `/gizlilik` ile görebilir, `/verilerimisil` ile bilgilerini silebilir. Ayrıntılar `gizlilik.txt` dosyasındadır.
+Müşterinin adı, isteğe bağlı telefonu ve randevu geçmişi saklanır. Ses kayıtları yazıya çevrildikten hemen sonra atılır. Müşteriler gizlilik metnini sohbet sayfasında ve Telegram'da `/gizlilik` ile görebilir, `/verilerimisil` ile bilgilerini silebilir. Web sohbetinde aynı işlem sağ üstteki menüdedir. Ayrıntılar `gizlilik.txt` dosyasındadır.

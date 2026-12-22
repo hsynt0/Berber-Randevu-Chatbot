@@ -11,6 +11,7 @@ _KATLA = str.maketrans("ıİIşŞğĞüÜöÖçÇâÂîÎûÛ", "iiissgguuooccaa
 GUNLER = ["pazartesi", "sali", "carsamba", "persembe", "cuma", "cumartesi", "pazar"]
 AYLAR = ["ocak", "subat", "mart", "nisan", "mayis", "haziran", "temmuz", "agustos", "eylul", "ekim",
          "kasim", "aralik"]
+AY_SOZ = "(" + "|".join(a[:-1] + "[kg]" if a[-1] == "k" else a for a in AYLAR) + ")"  # "2 ocağa", "25 aralığa"
 SAYILAR = {"bir": 1, "iki": 2, "uc": 3, "dort": 4, "dord": 4, "bes": 5, "alti": 6, "yedi": 7, "sekiz": 8,
            "dokuz": 9, "on": 10, "onbir": 11, "oniki": 12, "onuc": 13, "ondort": 14, "onbes": 15, "onalti": 16,
            "onyedi": 17, "onsekiz": 18, "ondokuz": 19}
@@ -21,12 +22,25 @@ _GUN_EK = r"(?:ya|ye|yi|yu|da|de|dan|den|nin|ni|si|i|ii|a|e|ki)?"
 _TELEFON = re.compile(r"(?<!\d)(?:\+?90|0)?[\s-]*(5\d{2})[\s-]*(\d{3})[\s-]*(\d{2})[\s-]*(\d{2})(?!\d)")
 
 
+# "16-18 aralığını", "2 ile 4 aralığında" ay adı değil saat aralığıdır. "25 aralığa", "15-17 aralık" ay olarak kalır.
+_SAAT_ARALIGI = re.compile(r"\b((?:\d{1,2}(?:[.:]\d\d)?|[a-z]+) (?:ile |ve )?(?:\d{1,2}(?:[.:]\d\d)?|[a-z]+)) aralig(?:i|in(?:[iae]|d[ae]|d[ae]n|d[ae]ki)\w*)\b")
+
+
 def sade(metin):
     """Küçük harf, Türkçe karaktersiz, noktalamasız metin."""
     s = re.sub(r"['’`´]", "", metin.translate(_KATLA).lower())
     s = re.sub(r"(?<=\d)\s*[-–]\s*(?=\d)", " ile ", s)
     s = re.sub(r"(?<!\d)[.:/]|[.:/](?!\d)", " ", s)
-    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9.:/ ]", " ", s)).strip()
+    s = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9.:/ ]", " ", s)).strip()
+    return _SAAT_ARALIGI.sub(lambda m: f"{m[1]} arasinda" if _iki_saat(m[1]) else m[0], s) if "aralig" in s else s
+
+
+def _iki_saat(soz):
+    return all(k[0].isdigit() or k in SAYILAR for k in soz.split() if k not in ("ile", "ve"))
+
+
+def ay_no(soz):
+    return next(i for i, a in enumerate(AYLAR, 1) if a[:3] == soz[:3])
 
 
 def _sayi(soz):
@@ -71,8 +85,8 @@ def _tarih(s, bugun, gelecek_hafta):
         except ValueError:
             return None
 
-    m = re.search(r"\b" + _SAYI_SOZ + " ?(" + "|".join(AYLAR) + r")\w*", s)
-    if m and _sayi(m[1]) and (t := kur(_sayi(m[1]), AYLAR.index(m[2]) + 1)):
+    m = re.search(r"\b" + _SAYI_SOZ + " ?" + AY_SOZ + r"\w*", s)
+    if m and _sayi(m[1]) and (t := kur(_sayi(m[1]), ay_no(m[2]))):
         return t, False, s.replace(m[0], " ")
     m = re.search(r"\b(\d{1,2})[./](\d{1,2})(?:[./](\d{4}))?(?!\d)", s)
     if m and (t := kur(int(m[1]), int(m[2]), m[3] and int(m[3]))):
@@ -366,7 +380,7 @@ def ad_bul(mesaj, soruldu=False):
     if m := _AD_BEN.search(metin):
         if ad := _ad_sec(m[1] or m[2]):
             return ad
-    if soruldu:
+    if soruldu and not re.search(r"\bm[iu](yim|yiz|sin|siniz|sunuz)?\b", sade(mesaj)):  # "kart geçiyor mu" ad değildir
         for parca in re.split(r"[.,!?;:\n()]+|\.\.\.", metin):
             parca = parca.strip()
             if parca and len(parca.split()) <= 3 and not re.search(r"\d", parca) and _ad_sec(parca) == parca:
@@ -412,6 +426,7 @@ _EYLEM = {"iptal": r"\b(et|edin\w*|edelim|ediver\w*|eder mis\w+|edebilirsin\w*|s
           "ekle": r"\b(yaz|yazin|yazalim|yaziver\w*|yazar mis\w+|yazabilirsin\w*|ekle\w*|kaydet\w*|koy|yap)\b",
           "tasi": r"\b(al|alin|alalim|aliver\w*|alabilirsin\w*|tasi|tasiyalim|kaydir|ertele|degistir|yap)\b",
           "kapat": r"\b(kapat|kapatin|kapatalim|kapativer\w*|kapatabilirsin\w*|yap)\b",
+          "gonder": r"\b(yap|gonder|bildir|ilet|isle|haber ver)\w*|^(yaz|kaydet|ekle)\w{0,6}$",
           "ac": r"\b(ac|acin|acalim|aciver\w*|acabilirsin\w*|yap)\b"}
 
 
@@ -450,7 +465,7 @@ def anla(metin, hizmetler, bugun, gelecek_hafta=False, berberler=(), esnaf=False
         "berber_kesin": berber_kesin,
         "ekle": bool(re.search(r"\b(bi|bir) ?de\b|\bekle|\bayrica|\byaninda", s)),
         "tarih": tarih.isoformat() if tarih else None,
-        "acik_tarih": bool(tarih and re.search(r"\b" + _SAYI_SOZ + " ?(" + "|".join(AYLAR) + r")", s)),
+        "acik_tarih": bool(tarih and re.search(r"\b" + _SAYI_SOZ + " ?" + AY_SOZ, s)),
         "gelecek_hafta": hafta,
         "saat": saat,
         "aralik": aralik,

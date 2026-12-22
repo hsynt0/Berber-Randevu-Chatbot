@@ -50,6 +50,10 @@ class Asistan:
             return self.kurallar.cevapla(hesap, mesaj, simdi)
         oturum = f"asistan-{hesap}"
         d = json.loads(self.vt.durum_oku(oturum) or "{}")
+        if self.kurallar.ustlenir(hesap, mesaj, simdi):
+            if d.get("isler") or d.get("taze"):  # sonraki "evet" yalnızca yeni soruya yanıt olsun
+                self.vt.durum_yaz(oturum, json.dumps({**d, "isler": [], "taze": False}, ensure_ascii=False))
+            return self.kurallar.cevapla(hesap, mesaj, simdi)
         if d and datetime.fromisoformat(d["zaman"]) < simdi - UNUTMA:
             d = {}
         if d and datetime.fromisoformat(d["zaman"]) < simdi - ONAY_OMRU:
@@ -389,7 +393,8 @@ class Asistan:
         berber = berber or x["berber"] or self.vt.berberler()[0]["id"]
         x["yeni"] = self.vt.esnaf_randevu(berber, secilen, an, simdi, m["ad"] if m else ad, None, m["id"] if m else None,
                                           sure=ayrilan or (0 if secilen else ADIM))
-        uyari = {"mesai_disi": " (çalışma saati dışında)", "kapali_gun": " (o gün kapalı görünüyor)"}.get(neden, "")
+        uyari = {"mesai_disi": " (çalışma saati dışında)", "kapali_gun": " (o gün kapalı görünüyor)",
+                 "mola": " (mola saatinde)"}.get(neden, "")
         bitis = f"-{an + timedelta(minutes=sure):%H:%M}" if ayrilan else ""
         if islem > ayrilan > 0:
             uyari += f" (işlemler {islem} dakika, {an + timedelta(minutes=ayrilan):%H:%M} yerine {an + timedelta(minutes=islem):%H:%M} bitiyor)"
@@ -434,7 +439,8 @@ class Asistan:
                 self._kim_var(an, sure, r["id"]) if neden == "dolu" else "o saat geçti.") + " " + self._bos_metni(
                 {"tarih": x["tarih"], "berber": r["berber"]}, simdi, an, sure, r["id"]), "saat")
         self.vt.esnaf_tasi(r["id"], an, simdi)
-        uyari = {"mesai_disi": " (çalışma saati dışında)", "kapali_gun": " (o gün kapalı görünüyor)"}.get(neden, "")
+        uyari = {"mesai_disi": " (çalışma saati dışında)", "kapali_gun": " (o gün kapalı görünüyor)",
+                 "mola": " (mola saatinde)"}.get(neden, "")
         yeni = f"{an:%H:%M}" if an.date() == eski.date() else self._an(an, simdi)
         return f"{r['ad']}: {self._an(eski, simdi)} randevusu {yeni} saatine alınacak{uyari}"
 
@@ -462,11 +468,7 @@ class Asistan:
 
     # --- modele verilen bilgiler ---
     def _randevular(self, simdi):
-        sonuc = []
-        for i in range(GORUNEN_GUN):
-            sonuc += [r for r in self.vt.ozet(simdi.date() + timedelta(days=i))["randevular"]
-                      if r["durum"] == "aktif" and oku(r["baslangic"]) > simdi]
-        return sonuc[:30]
+        return self.vt.gelecek(simdi, GORUNEN_GUN)[:30]
 
     def _durum(self, randevular, isler, simdi):
         return "\n".join([f"Şu an: {gun_adi(simdi.date(), simdi.date())}, saat {simdi:%H:%M}", "Randevular:"]

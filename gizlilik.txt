@@ -14,7 +14,7 @@ Hangi bilgiler saklanır?
 
 Neler saklanmaz?
 - Ses kayıtlarınız. Sesli mesaj yazıya çevrilir çevrilmez atılır.
-- Yazdığınız mesajların tamamı. Yalnızca randevu için gereken bilgi tutulur.
+- Yazdığınız mesajların tamamı. Yalnızca randevu için gereken bilgi tutulur. Web sohbetindeki son yazışmalarınız kolay bakabilmeniz için yalnızca sizin tarayıcınızda durur; aynı menüden temizleyebilirsiniz.
 
 Neden? Randevunuzu oluşturmak, değiştirmek, hatırlatmak ve bekleme listesini yürütmek için. Hukuki sebep, sizinle yapılan hizmet sözleşmesinin kurulması ve yerine getirilmesidir (KVKK madde 5/2-c). Bilgileriniz reklam için kullanılmaz.
 
@@ -22,6 +22,6 @@ Kimlerle paylaşılır? Bilgileriniz dükkânın kendi bilgisayarında durur. Me
 
 Ne kadar saklanır? Son randevunuzdan bir yıl sonra adınız ve telefonunuz kendiliğinden silinir. Günlük yedekler 14 gün tutulur.
 
-Haklarınız: KVKK madde 11'e göre bilgilerinizi öğrenme, düzeltme ve silinmesini isteme hakkınız var. Telegram'da /verilerimisil yazabilir veya dükkâna başvurabilirsiniz.
+Haklarınız: KVKK madde 11'e göre bilgilerinizi öğrenme, düzeltme ve silinmesini isteme hakkınız var. Telegram'da /verilerimisil yazabilir, web sohbetinde sağ üstteki menüden "Bilgilerimi sil" seçeneğini kullanabilir veya dükkâna başvurabilirsiniz.
 
 Yapay zekâ yanılabilir. Randevunuz yalnızca gösterilen özeti siz onaylayınca kaydedilir.

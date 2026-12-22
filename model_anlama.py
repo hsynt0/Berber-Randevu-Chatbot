@@ -7,9 +7,11 @@ import difflib
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 
 from anlama import _saat, _tarih, cocuk_hizmeti, degil_sil, goreli, sade, ters_cevir
 from sinir import MODEL_SIRASI, Sira, Yogun
@@ -17,6 +19,61 @@ from sinir import MODEL_SIRASI, Sira, Yogun
 MODEL = "hf.co/unsloth/Qwen3.5-4B-GGUF:Q4_K_M"
 SUNUCU = os.environ.get("OLLAMA_ADRESI", "http://127.0.0.1:11434")
 SIRA = Sira(MODEL_SIRASI)  # ekran kartına aynı anda tek istek gider
+
+
+class Devre:
+    """Model art arda yanıt vermezse bir süre hiç denenmez; yoksa her müşteri her mesajda zaman aşımını beklerdi.
+
+    Süre dolunca tek bir istek denenir: başarılıysa her şey eskisi gibi sürer, değilse bekleme yeniden başlar.
+    """
+
+    def __init__(self, esik=2, bekleme=60, saat=time.monotonic):
+        self.esik, self.bekleme, self.saat = esik, bekleme, saat
+        self._kilit, self._hata, self._son, self._yukleyen = threading.Lock(), 0, None, None
+        self.basari, self.sure, self.neden = None, None, ""  # son başarılı yanıtın anı, süresi ve son hata
+
+    def gec(self):
+        with self._kilit:
+            if self._yukleyen not in (None, threading.get_ident()):
+                raise OSError("model yükleniyor")
+            if self._hata >= self.esik and self._yukleyen is None:
+                if self.saat() < self._son:
+                    raise OSError("model yanıt vermiyor, kısa süre sonra yeniden denenecek")
+                self._son = self.saat() + self.bekleme  # bu istek denenirken diğerleri beklemesin
+
+    def oldu(self, sure):
+        with self._kilit:
+            self._hata, self.basari, self.sure, self.neden = 0, self.saat(), sure, ""
+
+    def denenmedi(self):
+        """İsteğin süresi sırada beklerken tükendi: modelin hatası sayılmaz, deneme hakkı sonrakine geçer."""
+        with self._kilit:
+            if self._hata >= self.esik:
+                self._son = self.saat()
+
+    def olmadi(self, neden):
+        with self._kilit:
+            self._hata, self._son, self.neden = self._hata + 1, self.saat() + self.bekleme, neden
+
+    @contextmanager
+    def yukleme(self):
+        """Model belleğe alınırken (dakikalar sürebilir) müşteriler beklemez, kurallarla yanıtlanır. Zaten hazırsa etkisizdir."""
+        with self._kilit:
+            hazir = self.basari is not None and not self._hata
+            self._yukleyen = None if hazir else threading.get_ident()
+        try:
+            yield
+        finally:
+            with self._kilit:
+                self._yukleyen = None
+
+    def bosta(self):
+        """Son başarılı yanıttan beri geçen saniye; hiç olmadıysa veya son istek başarısızsa None."""
+        with self._kilit:
+            return None if self.basari is None or self._hata else self.saat() - self.basari
+
+
+DEVRE = Devre()
 NIYETLER = ["randevu_al", "musaitlik_sor", "degistir", "iptal", "randevu_sor", "fiyat_sor", "calisma_saati_sor",
             "onay", "red", "selam_tesekkur", "ustayla_gorus", "diger"]
 
@@ -99,8 +156,21 @@ def _gonder(istek, sure, oncelik=False):
     """İsteği sırası gelince modele iletir. sure, sırada beklemeyi de kapsar."""
     son = time.monotonic() + sure
     r = urllib.request.Request(SUNUCU + "/api/chat", json.dumps(istek).encode(), {"Content-Type": "application/json"})
-    with SIRA.gir(sure, oncelik), urllib.request.urlopen(r, timeout=max(1, son - time.monotonic())) as y:
-        return json.load(y)
+    DEVRE.gec()
+    with SIRA.gir(sure, oncelik):
+        bas = time.monotonic()
+        kalan = max(1, son - bas)
+        try:
+            with urllib.request.urlopen(r, timeout=kalan) as y:
+                sonuc = json.load(y)
+        except (OSError, ValueError) as e:
+            if kalan < sure / 2 and time.monotonic() - bas >= kalan * 0.9:
+                DEVRE.denenmedi()
+                raise Yogun from e
+            DEVRE.olmadi(str(e)[:200])
+            raise
+        DEVRE.oldu(time.monotonic() - bas)
+        return sonuc
 
 
 def sor(metin, hizmetler, berberler, model, sure_siniri=20, secenek=None, durum=""):
@@ -413,6 +483,7 @@ def zenginlestir(a, metin, hizmetler, berberler, bugun, gelecek_hafta, model, du
 def isit(model):
     """Modeli belleğe yükler; ilk müşteri beklemesin. Sorun varsa nedenini döndürür."""
     try:
-        sor("merhaba", [{"ad": "Saç kesimi"}], [{"ad": "Usta"}], model, 600)
+        with DEVRE.yukleme():
+            sor("merhaba", [{"ad": "Saç kesimi"}], [{"ad": "Usta"}], model, 600)
     except ModelHatasi as e:
         return str(e)

@@ -6,9 +6,9 @@ import json
 import re
 from datetime import date, datetime, time, timedelta
 
-from anlama import anla, karar, net_aralik, sade, yalin_ad
+from anlama import AY_SOZ, GUNLER, anla, ay_no, dakika, karar, net_aralik, sade, yalin_ad
 from sohbet import gun_adi
-from veritabani import ADIM, Dolu, oku
+from veritabani import ADIM, AY, GUN, Dolu, oku
 
 YARDIM = ("Şunları yazabilirsiniz:\n"
           "• Ahmet'e yarın saat üçe saç kesimi yaz\n"
@@ -17,14 +17,24 @@ YARDIM = ("Şunları yazabilirsiniz:\n"
           "• Yarın kimler var\n"
           "• Ahmet'i cuma beşe al\n"
           "• Ahmet'in cuma randevusunu iptal et\n"
+          "• 20 dakika gecikiyorum (bugünkü müşterilere haber veririm)\n"
+          "• 25-28 aralık izinliyim\n"
+          "• Bu haftanın özeti\n"
           "Yanlış yazarsam \"geri al\" deyin.")
-_KAPAT = r"\bkapat\w*|\bkapali\w*|\bdolu (yap|isaretle)\w*|\bmusait degil\w*|\byokum\b|\bcalismiyorum"
+_KAPAT = r"\bkapat\w*|\bkapali\w*|\bdolu (yap|isaretle)\w*|\bmusait degil\w*|\byok(um|uz)\b|\bcalismiyor(um|uz)\b"
 _AC = r"\bac(ar|alim|iver|abilir)?\b|\bbosalt\w*|\bmusait yap\w*"
 _LISTE = r"\bkim(ler)?\b|\brandevular\w*|\bprogram\w*|\bliste\w*|^(bugun|yarin)$|\bkac (kisi|randevu)"
 _YAZ = r"\b(yaz|ekle|koy|ayarla|al|kaydet|olustur)(iver|ar|sana|ir)?\w{0,3}\b"
 _TASI = r"\bertele\w*|\btasi\w*|\bkaydir\w*|\b(ileri|geri|one|sonraya|oncesine) (al|at|cek)\w*|\b(cekelim|ceker|cekiver)\b"
 _IPTAL = r"\biptal(?! ol)|\bsil\b"
 _HAYIR = r"\b(hayir|vazgec\w*|yok|olmaz|bosver|hicbiri)\b"
+# Berberin kendi gecikmesi. "Ahmet gecikecekmiş" müşterinin gecikmesidir, buraya girmez.
+_GECIKTIM = re.compile(r"\bgecik(tim|tik|iyorum|iyoruz|ecegim|ecegiz|icem|ecem|icez|cem)\b|\bgec kal(dim|dik|iyorum|iyoruz|acagim|acagiz|icam|cam|icaz)\b|"
+                       r"\bprogram\w* (\w+ )?(sarkti|sarkiyor|gecikti|gecikiyor|kaydi|kayiyor)\b|\bgeride(yim|yiz| kal(dim|dik|iyorum))\b|\brotar\w*")
+_YETISTIM = re.compile(r"\b(yetistim|toparladim|yetistik|toparladik)\b|\bgecikme\w* (bitti|kapandi|kalmadi|yok)\b")
+_IZIN = re.compile(r"\b(izin\w*|izne|tatil\w*)\b")
+_YOKUM = re.compile(r"\b(yokum|yokuz|kapaliy(im|iz)|kapali|kapat\w*|calismiyor\w*|calismayacag\w*)\b")
+_HAFTA_OZETI = re.compile(r"\bhafta\w* (ozet\w*|rapor\w*|toplam\w*|ciro\w*|kazanc\w*|nasil\b)")
 _SIRA = {"ilk": 1, "birinci": 1, "ikinci": 2, "ucuncu": 3, "dorduncu": 4, "besinci": 5}
 _TEK_IS = {"ekle": ("ad", "tarih", "saat", "hizmetler", "berber"), "iptal": ("id",), "tasi": ("id", "bas"), "saat": ("ac", "gun", "isler")}
 _DEGIL_AD = {"bugun", "yarin", "saat", "haftaya", "randevu", "lutfen", "bana", "musteri", "bir", "ogleden", "sabah", "aksam",
@@ -55,10 +65,55 @@ class Sekreter:
         self.vt.durum_yaz(oturum, json.dumps({**yeni, "zaman": simdi.isoformat()} if yeni else {}, ensure_ascii=False))
         return metin
 
+    def ustlenir(self, hesap, mesaj, simdi):
+        """Gecikme, izin ve hafta özeti model açıkken de kurallarla yürür. Başka bir söze geçildiyse bekleyen soru düşer."""
+        oturum, s = f"esnaf-{hesap}", sade(mesaj)
+        d = json.loads(self.vt.durum_oku(oturum) or "{}")
+        if d.get("is") in ("gecikme", "izin"):
+            if datetime.fromisoformat(d["zaman"]) >= simdi - timedelta(minutes=10) and self._soruya_yanit(mesaj, s, d):
+                return True
+            self.vt.durum_yaz(oturum, "{}")
+        a = anla(mesaj, [], simdi.date(), berberler=self.vt.berberler(), esnaf=True)
+        return bool(self._geciken(s, a) or _YETISTIM.search(s) or _HAFTA_OZETI.search(s) or self._izin_gunleri(mesaj, s, a, simdi))
+
+    @staticmethod
+    def _geciken(s, a):
+        """"Gecikiyorum" veya dükkândaki bir berberin adıyla "Ali gecikiyor"."""
+        if re.search(f"{_YAZ}|{_TASI}|{_IPTAL}|{_KAPAT}", s) and (a["tarih"] or a["saat"] or a["aralik"]):
+            return False  # "kusura bakma geç kaldım, Ahmet'e yarın 3'e yaz": asıl iş randevu
+        return bool(_GECIKTIM.search(s) or a["berber"] and re.search(r"\bgecik(iyor|ecek|ti)\b|\bgec (kaliyor|kalacak|kaldi)\b", s))
+
+    def _soruya_yanit(self, mesaj, s, d):
+        """Bekleyen gecikme veya izin sorusunun yanıtı mı? Gün, hizmet veya müşteri adı geçen söz yeni bir istektir."""
+        a = anla(mesaj, self.vt.hizmetler(), date(2026, 1, 1), berberler=self.vt.berberler(), esnaf=True)
+        if a["tarih"] or a["gelecek_hafta"] or a["hizmetler"] or re.search(r"\w['’]\w", mesaj) or (self._kisi(mesaj, None)[0] and not a["berber"]):
+            return False
+        k = self._gonder_karari(s)
+        if d["adim"] == "onay":
+            return len(s.split()) <= 4 and k is not None and not (a["saat"] or a["aralik"])
+        if k is False:
+            return True
+        if re.search(f"{_YAZ}|{_TASI}|{_IPTAL}|{_KAPAT}|{_AC}", s):
+            return False
+        return dakika(mesaj) is not None if d["adim"] == "dk" else bool(self._hangi_berber(mesaj, s) or re.search(r"\b(hep\w*|dukkan\w*)\b", s))
+
+    def _hangi_berber(self, mesaj, s):
+        """"Hangi berber?" sorusunun yanıtı. Adı yalnızca "Usta" olan berber de seçilebilir."""
+        berberler = self.vt.berberler()
+        return next((b["id"] for b in berberler if sade(b["ad"]) == s), None) or anla(mesaj, [], date(2026, 1, 1), berberler=berberler)["berber"]
+
+    @staticmethod
+    def _gonder_karari(s):
+        return False if re.search(r"\b(gonder|bildir|isle|haber ver)m[ea]\w*|\biletme\w*", s) else karar(s, "gonder")
+
     def _isle(self, mesaj, d, simdi):
         s = sade(mesaj)
         berberler = self.vt.berberler()
         a = anla(mesaj, self.vt.hizmetler(), simdi.date(), berberler=berberler, esnaf=True)
+        if d.get("is") in ("gecikme", "izin"):
+            if self._soruya_yanit(mesaj, s, d):
+                return self._bekleyeni_yurut(mesaj, s, a, d, simdi)
+            d = {}
         if d.get("adim") == "sec":
             m = re.fullmatch(r"(\d+)\D{0,4}(?: (?:numara\w*|olan\w*|iptal|et|sil|yaz|lutfen))*", s)
             sira = int(m[1]) if m else next((n for k, n in _SIRA.items() if re.match(rf"{k}(si|sini|yi|i|ki|kini)?\b", s)), 0)
@@ -104,6 +159,14 @@ class Sekreter:
         return bool(re.search(r"\w['’]\w", mesaj) or self._kisi(mesaj, None)[0])
 
     def _komut(self, mesaj, s, a, d, berberler, simdi):
+        if _YETISTIM.search(s) or self._geciken(s, a):
+            return self._gecikme({"is": "gecikme", "dk": 0 if _YETISTIM.search(s) else dakika(mesaj), "berber": a["berber"]}, simdi)
+        if gunler := self._izin_gunleri(mesaj, s, a, simdi):
+            hepsi = bool(re.search(r"\b(dukkan\w*|hep\w*|izinliyiz|tatiliz|tatildeyiz|yokuz|kapaliyiz|calismiyoruz|calismayacagiz)\b", s))
+            return self._izin({"is": "izin", "ilk": gunler[0].isoformat(), "son": gunler[1].isoformat(), "berber": a["berber"], "hepsi": hepsi}, simdi)
+        if _HAFTA_OZETI.search(s):
+            return self.hafta_ozeti(simdi, -1 if re.search(r"\b(gecen|onceki|gectigimiz)\b", s) else
+                                    1 if re.search(r"\bhaftaya\b|\b(gelecek|onumuzdeki) hafta", s) else 0), {}
         if re.search(_IPTAL, s):
             return self._iptal(mesaj, a, simdi)
         if re.search(_TASI, s) and not a["hizmetler"]:
@@ -118,6 +181,126 @@ class Sekreter:
         if re.search(_LISTE, s):
             return self._listele(a, simdi), {}
         return YARDIM, {}
+
+    # --- gecikme ve izin ---
+    def _bekleyeni_yurut(self, mesaj, s, a, d, simdi):
+        """Gecikme veya izin sorulmuşken gelen yanıt."""
+        if d["adim"] == "dk" and dakika(mesaj) is not None:
+            return self._gecikme({**d, "dk": dakika(mesaj)}, simdi)
+        berber = self._hangi_berber(mesaj, s)
+        if d["adim"] == "berber" and (berber or re.search(r"\b(hep\w*|dukkan\w*)\b", s)):
+            return getattr(self, "_" + d["is"])({**d, "berber": berber, "hepsi": not berber}, simdi)
+        if not self._gonder_karari(s):
+            return "Tamam, vazgeçtim. Bir şey değişmedi.", {}
+        if d["is"] == "gecikme":
+            return self.gecikme_uygula(d["berber"], d["dk"], simdi), {}
+        self.vt.izin_ekle(None if d["hepsi"] else d["berber"], date.fromisoformat(d["ilk"]), date.fromisoformat(d["son"]), "", simdi)
+        return "İzni yazdım, bot o günlere randevu vermeyecek. Kaldırmak için berber ekranında Ayarlar > İzin günleri bölümünü kullanın.", {}
+
+    def _gecikme(self, d, simdi):
+        berberler = self.vt.berberler()
+        if d.get("hepsi"):  # her berberin programı ayrı kayar; ikisi birden tek haberle anlatılamaz
+            return "Her berberin gecikmesini ayrı yazın, örneğin: \"" + berberler[0]["ad"] + " 20 dakika gecikiyor\".", {}
+        if not d["berber"]:
+            if len(berberler) > 1:
+                return "Hangi berber? " + ", ".join(b["ad"] for b in berberler), {**d, "adim": "berber"}
+            d["berber"] = berberler[0]["id"]
+        if d["dk"] is None:
+            return "Yaklaşık kaç dakika?", {**d, "adim": "dk"}
+        if d["dk"] > 240:
+            return "En fazla 240 dakikalık gecikmeyi yansıtabiliyorum. Daha uzunsa saatleri kapatmak daha doğru olur.", {}
+        metin, var = self.gecikme_metni(d["berber"], d["dk"], simdi)
+        return metin, {**d, "adim": "onay"} if var else {}
+
+    def gecikme_metni(self, berber, dk, simdi):
+        """(berbere gösterilen özet, yapılacak bir şey var mı)"""
+        plan = self.vt.gecikme_plani(berber, dk, simdi)
+        if not plan:
+            return ("Bugün gecikme bildirilmiş bir randevu yok." if not dk else
+                    f"{dk} dakikalık gecikme bugün başka bir randevuya yansımıyor, arada yeterince boşluk var."), False
+        satir = "\n".join(f"• {r['saat']} {r['ad']}: " + (f"yaklaşık {r['yeni_saat']}" if r["kayma"] else "saatinde")
+                          + (" (bota yazmamış)" if r["botsuz"] else "") for r in plan)
+        haber = sum(r["haber"] for r in plan)
+        return (f"{dk} dakikalık gecikme bugün şu randevulara yansıyor:\n" if dk else "Şu randevular yeniden saatinde:\n") + satir + "\n\n" + (
+            f"{haber} müşteriye haber göndereyim mi?" if haber else "Bottan haber gidecek kimse yok. Takvime işleyeyim mi?"), True
+
+    def gecikme_uygula(self, berber, dk, simdi):
+        plan = self.vt.gecikme_plani(berber, dk, simdi, True)
+        haber, botsuz = [r["ad"] for r in plan if r["haber"]], [r for r in plan if r["botsuz"]]
+        return (f"Haber gidiyor: {', '.join(haber)}." if haber else "Takvime işledim.") + (
+            "\nBota yazmadığı için sizin haber vermeniz gerekenler: " + ", ".join(
+                r["ad"] + (f" ({r['telefon']})" if r["telefon"] else "") for r in botsuz) + "." if botsuz else "")
+
+    def _izin_gunleri(self, mesaj, s, a, simdi):
+        """"25-28 aralık izinliyim", "haftaya yokum": (ilk, son); izin sözü değilse veya günleri kesin anlaşılmıyorsa None."""
+        izin = _IZIN.search(s)
+        if not (izin or _YOKUM.search(s)) or "?" in mesaj or re.search(
+                rf"\bm[iu](yim|yiz|sin|siniz|sun|sunuz|ydi|ydu)?\b|\bkaldir\w*|\b(izinli|yok)(ymis|mus|mis)|{_AC}|{_TASI}|{_IPTAL}|\bal(alim|iver|ir|sana)?\b", s):
+            return None
+        if self._kisi(mesaj, None)[0] and not a["berber"]:
+            return None  # "Ahmet yarın izinli" müşteriyi anlatır
+        bugun, saatli = simdi.date(), a["saat"] or a["aralik"]
+
+        def gun(g, ad):
+            try:
+                t = date(simdi.year, ay_no(ad), int(g))
+                return t if t >= bugun else t.replace(year=t.year + 1)
+            except ValueError:
+                return None
+
+        def bul(soz):
+            t = anla(re.sub(r"(d|t)[ae]n$", "", soz), [], bugun)["tarih"]
+            return t and date.fromisoformat(t)
+        ilk = son = None
+        if m := re.search(rf"\b(\d{{1,2}}) {AY_SOZ}\w* (?:\w+ ){{0,2}}?(\d{{1,2}}) {AY_SOZ}", s):
+            ilk, son = gun(m[1], m[2]), gun(m[3], m[4])
+        elif m := re.search(rf"\b(\d{{1,2}})(?:den|dan|ten|tan)? (?:ile |ve )?(\d{{1,2}}) {AY_SOZ}", s):
+            if izin or not re.search(r"\b(" + "|".join(GUNLER) + r")\b", s):  # "cuma 16-18 aralık kapat" büyük olasılıkla saattir
+                ilk, son = gun(m[1], m[3]), gun(m[2], m[3])
+        elif m := re.search(rf"\b(\d{{1,2}}) {AY_SOZ}\w* (\d{{1,2}})[a-z]* (?:kadar|dek)\b", s):  # "25 aralıktan 28'ine kadar"
+            ilk, son = gun(m[1], m[2]), gun(m[3], m[2])
+        elif re.search(r"\b(kadar|dek)\b", s):  # "yarından cumaya kadar", "cumaya kadar"
+            m = re.search(r"^(?:(.*?\w[dt][ae]n) )?(.+?) (?:kadar|dek)\b", s)
+            if izin and m and not saatli:
+                ilk, son = bul(m[1]) if m[1] else bugun, bul(m[2])
+                if ilk and son and son < ilk and (ilk - son).days <= 7:
+                    son += timedelta(days=7)
+        elif a["gelecek_hafta"] and not a["tarih"] and not saatli:
+            ilk = bugun + timedelta(days=7 - simdi.weekday())
+            son = ilk + timedelta(days=6)
+        elif izin and a["tarih"] and not saatli:
+            ilk = son = date.fromisoformat(a["tarih"])
+        return (ilk, son) if ilk and son and ilk <= son and (son - ilk).days <= 366 else None
+
+    def _izin(self, d, simdi):
+        berberler = self.vt.berberler()
+        if not d["berber"] and not d["hepsi"]:
+            if len(berberler) > 1:
+                return "Kim izinli? " + ", ".join(b["ad"] for b in berberler) + " veya hepsi", {**d, "adim": "berber"}
+            d["hepsi"] = True
+        ilk, son = date.fromisoformat(d["ilk"]), date.fromisoformat(d["son"])
+        kisa = lambda g: f"{g.day} {AY[g.month - 1]} {GUN[g.weekday()]}"  # noqa: E731
+        bas, bit = datetime.combine(ilk, time()), datetime.combine(son + timedelta(days=1), time())
+        var = [r for b in berberler if d["hepsi"] or b["id"] == d["berber"] for r in self.vt.araliktaki_randevular(b["id"], max(bas, simdi), bit)]
+        kim = "" if len(berberler) == 1 else ("Bütün dükkân, " if d["hepsi"] else self._berber_adi(d["berber"]) + ", ")
+        metin = f"{kim}{kisa(ilk)}" + (f" - {kisa(son)} arası" if son != ilk else "") + " izin yazılacak."
+        if var:
+            metin += "\nO günlerde randevu var, onlara dokunmam:\n" + "\n".join(f"• {self._satir(r, simdi)}" for r in var[:10]) + (
+                f"\n• ve {len(var) - 10} randevu daha" if len(var) > 10 else "")
+        return metin + "\nOnaylıyor musunuz?", {**d, "adim": "onay"}
+
+    def hafta_ozeti(self, simdi, kayma=0):
+        """kayma: -1 geçen hafta, 1 gelecek hafta"""
+        ilk, ad = simdi.date() - timedelta(days=simdi.weekday() - 7 * kayma), {-1: "Geçen hafta", 0: "Bu hafta", 1: "Gelecek hafta"}[kayma]
+        r = self.vt.rapor(ilk, ilk + timedelta(days=6))
+        if not r["sayi"]:
+            return f"{ad} {'randevu yokmuş' if kayma < 0 else 'henüz randevu yok'}."
+        en = max(r["gunluk"], key=lambda g: g["sayi"])
+        return (f"{ad} (pazartesiden pazara): {r['sayi']} randevu, {r['ciro']} TL."
+                + (f"\nDoluluk: %{r['doluluk']}" if r["doluluk"] is not None else "")
+                + f"\nEn yoğun gün: {GUN[date.fromisoformat(en['tarih']).weekday()]}, {en['sayi']} randevu"
+                + f"\nEn çok istenen: {r['hizmetler'][0]['ad']}, {r['hizmetler'][0]['sayi']} kez"
+                + (f"\nGelmeyen: {r['gelmeyen']} kişi, {r['gelmeyen_tutar']} TL" if r["gelmeyen"] else ""))
 
     # --- müşteri adı ---
     def _kisi(self, mesaj, a):
@@ -202,7 +385,8 @@ class Sekreter:
         if neden == "gecmis":
             d.update(saat=None, soru="saat")
             return f"{gun_adi(an.date(), simdi.date())} {an:%H:%M} geçti. Saat kaçta olsun?", d
-        uyari = {"mesai_disi": "\n(Çalışma saatleri dışında.)", "kapali_gun": "\n(O gün kapalı görünüyor.)"}.get(neden, "")
+        uyari = {"mesai_disi": "\n(Çalışma saatleri dışında.)", "kapali_gun": "\n(O gün kapalı görünüyor.)",
+                 "mola": "\n(Mola saatinde.)"}.get(neden, "")
         d.update(adim="onay", berber=berber or d.get("berber") or self.vt.berberler()[0]["id"])
         return (f"{d['ad']}" + ("" if d.get("musteri") else " (yeni müşteri)") +
                 f"\n{gun_adi(an.date(), simdi.date())} {an:%H:%M}" + (f"-{an + timedelta(minutes=sure):%H:%M}" if d.get("sure") else "")
@@ -254,9 +438,8 @@ class Sekreter:
         idler = {m["id"] for m in kisiler}
         if not (idler or ad):
             return []
-        return [r for i in range(31) for r in self.vt.ozet(simdi.date() + timedelta(days=i))["randevular"]
-                if r["durum"] == "aktif" and oku(r["baslangic"]) > simdi
-                and (r["musteri"] in idler or (ad and sade(r["ad"]).startswith(sade(ad))))]
+        return [r for r in self.vt.gelecek(simdi)
+                if r["musteri"] in idler or (ad and sade(r["ad"]).startswith(sade(ad)))]
 
     def _tasi(self, mesaj, a, simdi, model_adi=None):
         kisiler, ad = self._kisi(mesaj, a)
@@ -296,7 +479,8 @@ class Sekreter:
                 "Boş saatler: " + ", ".join(b.strftime("%H:%M") for b in yakin) + ". Hangisine alayım?"
                 if yakin else "O gün boş yer yok. Hangi güne alayım?"))
             return soru, {**d, "adim": "hedef", "tarih": an.date().isoformat(), "soru_metni": soru}
-        uyari = {"mesai_disi": "\n(Çalışma saatleri dışında.)", "kapali_gun": "\n(O gün kapalı görünüyor.)"}.get(neden, "")
+        uyari = {"mesai_disi": "\n(Çalışma saatleri dışında.)", "kapali_gun": "\n(O gün kapalı görünüyor.)",
+                 "mola": "\n(Mola saatinde.)"}.get(neden, "")
         return (f"{r['ad']}, {r['hizmetler']}\nEski: {gun_adi(eski.date(), simdi.date())} {eski:%H:%M}\n"
                 f"Yeni: {gun_adi(an.date(), simdi.date())} {an:%H:%M}{uyari}\nAlayım mı?"), {**d, "adim": "onay", "bas": an.isoformat()}
 
@@ -306,9 +490,8 @@ class Sekreter:
         kisiler, ad = self._kisi(mesaj, a)
         ad = ad if model_adi is None else None if kisiler else model_adi
         idler = {m["id"] for m in kisiler}
-        gunler = [a["tarih"]] if a["tarih"] else [(simdi.date() + timedelta(days=i)).isoformat() for i in range(31)]
-        uyan = [r for g in gunler for r in self.vt.ozet(date.fromisoformat(g))["randevular"]
-                if r["durum"] == "aktif" and oku(r["baslangic"]) > simdi and (not a["saat"] or r["baslangic"][11:] == a["saat"])
+        uyan = [r for r in self.vt.gelecek(simdi)
+                if (not a["tarih"] or r["baslangic"][:10] == a["tarih"]) and (not a["saat"] or r["baslangic"][11:] == a["saat"])
                 and (not (idler or ad) or r["musteri"] in idler or (ad and sade(r["ad"]).startswith(sade(ad))))]
         if not (idler or ad or a["tarih"]):
             return "Hangi randevu? Adını veya gününü yazın: \"Ahmet'in cuma randevusunu iptal et\"", {}

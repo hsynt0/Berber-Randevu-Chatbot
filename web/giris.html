@@ -1,26 +1,16 @@
 <!DOCTYPE html>
 <html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Berber girişi</title>
+<title>Berber girişi</title><link rel="icon" href="/simge.svg"><link rel="manifest" href="/berber.webmanifest"><link rel="stylesheet" href="/ortak.css">
 <style>
-*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:16px;background:#f4f1ec;color:#23201c;font:16px/1.45 system-ui,sans-serif}
-form{width:100%;max-width:340px;display:grid;gap:12px}h1{font-size:22px;margin:0}
-label{display:grid;gap:5px}input,button{font:inherit;padding:12px;border-radius:10px;border:1px solid #bdb6ab;width:100%}
-button{background:#1f3a3d;color:#fff;border:0;cursor:pointer}button:disabled{opacity:.5}#mesaj{color:#8a2f1d;min-height:24px}
-</style></head><body>
-<form id="f"><h1 id="baslik">Berber girişi</h1>
+body{min-height:100dvh;display:grid;place-items:center;padding:16px}
+form{width:100%;max-width:360px;display:grid;gap:14px;background:var(--yuzey);border-radius:16px;padding:24px 20px;box-shadow:var(--golge)}h1{margin:0}img{width:52px}
+label{display:grid;gap:5px}input{width:100%}#mesaj{color:var(--hata);min-height:24px}
+[data-kurulu=true] .ilk,[data-kurulu=false] .giris{display:none}
+</style></head><body data-kurulu="__KURULU__">
+<form id="f"><img src="/simge.svg" alt="">
+<h1 class="giris">Berber girişi</h1><h1 class="ilk">Berber şifresi belirleyin</h1>
+<div class="ilk soluk">Berber ekranını yalnızca bu şifreyi bilenler açabilir. En az 8 karakter olsun.</div>
 <label>Şifre<input id="s" type="password" required minlength="8" autofocus></label>
-<label id="tekrar" hidden>Şifre, yeniden<input id="s2" type="password"></label>
-<button>Giriş yap</button><div id="mesaj" role="alert"></div></form>
-<script>
-const $=i=>document.getElementById(i),kurulu=__KURULU__,b=document.querySelector('button');
-$('s').autocomplete=kurulu?'current-password':'new-password';
-if(!kurulu){$('baslik').textContent='Berber şifresi belirleyin';$('tekrar').hidden=false;$('s2').required=true;$('s2').autocomplete='new-password';b.textContent='Şifreyi kaydet'}
-$('f').onsubmit=async e=>{e.preventDefault();
-  if(!kurulu&&$('s').value!==$('s2').value){$('mesaj').textContent='İki şifre aynı değil.';return}
-  b.disabled=true;$('mesaj').textContent='';
-  try{const y=await fetch(kurulu?'/api/giris':'/api/sifre',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sifre:$('s').value})});
-    if(y.ok){location.reload();return}
-    $('mesaj').textContent=(await y.json()).hata}
-  catch{$('mesaj').textContent='Bağlantı kurulamadı.'}
-  b.disabled=false};
-</script></body></html>
+<label class="ilk">Şifre, yeniden<input id="s2" type="password" autocomplete="new-password"></label>
+<button class="ana"><span class="giris">Giriş yap</span><span class="ilk">Şifreyi kaydet</span></button><div id="mesaj" role="alert"></div></form>
+<script src="/giris.js"></script></body></html>

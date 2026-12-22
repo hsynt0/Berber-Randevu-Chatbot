@@ -1,64 +1,20 @@
 <!DOCTYPE html>
-<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>__ISLETME__ - Randevu</title>
-<style>
-*{box-sizing:border-box}body{margin:0;height:100dvh;display:flex;flex-direction:column;max-width:640px;margin:auto;background:#f4f1ec;color:#23201c;font:16px/1.45 system-ui,sans-serif}
-header{padding:14px 18px;background:#1f3a3d;color:#fff;font-weight:600}
-#akis{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:8px}
-.m{max-width:82%;padding:10px 13px;border-radius:14px;white-space:pre-line;overflow-wrap:anywhere}
-.bot{background:#fff;align-self:flex-start;border-bottom-left-radius:4px}.ben{background:#cfe6dc;align-self:flex-end;border-bottom-right-radius:4px}
-.d{align-self:flex-start;display:flex;flex-direction:column;gap:6px;width:min(100%,400px)}.d div{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px}
-.d .saat{grid-template-columns:repeat(4,minmax(0,1fr))}
-.d button{min-height:44px;padding:8px 6px;background:#fff;color:#1f3a3d;border:1px solid #1f3a3d;font-size:15px;font-variant-numeric:tabular-nums}.d button:hover,.d button:focus-visible{background:#e3efe9}
-form{display:flex;gap:8px;padding:12px;background:#fff}
-input{flex:1;min-width:0;padding:12px;border:1px solid #bdb6ab;border-radius:10px;font:inherit}
-button{padding:0 18px;border:0;border-radius:10px;background:#1f3a3d;color:#fff;font:inherit;cursor:pointer}button:disabled{opacity:.5}
-#mik{background:#fff;color:#1f3a3d;border:1px solid #1f3a3d}#mik.acik{background:#a83a22;border-color:#a83a22;color:#fff}
-.alt{padding:0 12px 10px;background:#fff;font-size:13px;color:#6b645a}.alt a{color:inherit}
-</style></head><body>
-<header>__ISLETME__</header>
-<div id="akis" role="log" aria-live="polite"></div>
-<form id="f"><input id="g" aria-label="Mesajınız" placeholder="Mesajınızı yazın" maxlength="500" autocomplete="off" autofocus><button type="button" id="mik" hidden>Konuş</button><button id="yolla">Gönder</button></form>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<title>__ISLETME__ - Randevu</title><meta name="theme-color" content="#1f3a3d">
+<link rel="icon" href="/simge.svg"><link rel="manifest" href="/uygulama.webmanifest"><link rel="stylesheet" href="/ortak.css"><link rel="stylesheet" href="/sohbet.css">
+</head><body data-ses="__SES__">
+<header><img src="/simge.svg" alt=""><div class="ad"><h1>__ISLETME__</h1><div id="durum"></div></div>
+<button type="button" id="menuAc" aria-label="Seçenekler" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button></header>
+<main id="akis" role="log" aria-live="polite" aria-label="Sohbet"></main>
+<footer>
+<div id="kisayol" role="group" aria-label="Hazır sorular"><button type="button" data-komut="bossaatler">Boş saatler</button><button type="button" data-komut="randevum">Randevum</button><button type="button" data-komut="fiyatlar">Fiyatlar</button><button type="button" data-komut="yardim">Yardım</button></div>
+<form id="f"><input id="g" aria-label="Mesajınız" placeholder="Mesajınızı yazın" maxlength="500" autocomplete="off" enterkeyhint="send"><button type="button" id="mik" hidden>Konuş</button><button id="yolla" class="ana">Gönder</button></form>
 <div class="alt">Bilgileriniz yalnızca randevu için saklanır. <a href="/gizlilik" target="_blank">Gizlilik metni</a></div>
-<script>
-let oturum=localStorage.getItem('oturum');
-if(!oturum){oturum=[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,'0')).join('');localStorage.setItem('oturum',oturum)}
-const akis=document.getElementById('akis'),g=document.getElementById('g'),b=document.getElementById('yolla'),mik=document.getElementById('mik');
-function ekle(metin,kim){const e=document.createElement('div');e.className='m '+kim;e.textContent=metin;akis.append(e);akis.scrollTop=akis.scrollHeight;return e}
-// Yanıt ve altındaki düğmeler. Yeni yanıt gelince önceki düğmeler kalkar
-function yanit(v){document.querySelectorAll('.d').forEach(x=>x.remove());const e=ekle(v.cevap||v.hata,'bot');dugmeler(e,v.dugmeler)}
-function dugmeler(e,satirlar){if(!satirlar||!satirlar.length)return;const k=document.createElement('div');k.className='d';k.setAttribute('role','group');k.setAttribute('aria-label','Seçenekler');
-  for(const s of satirlar){const r=document.createElement('div');if(s[0].veri[0]==='s')r.className='saat';for(const x of s){const t=document.createElement('button');t.type='button';t.textContent=x.yazi;t.onclick=()=>dokun(x.veri,e,k);r.append(t)}k.append(r)}
-  e.after(k);akis.scrollTop=akis.scrollHeight}
-async function dokun(veri,e,k){if(b.disabled)return;b.disabled=true;k.querySelectorAll('button').forEach(x=>x.disabled=true);
-  try{const y=await fetch('/api/dokun',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({oturum,veri})}),v=await y.json();
-    if(!y.ok){ekle(v.hata,'bot');k.querySelectorAll('button').forEach(x=>x.disabled=false)}
-    else if(v.secim===null){k.remove();e.textContent=v.cevap;dugmeler(e,v.dugmeler);const t=e.nextElementSibling;if(t&&t.className==='d')t.querySelector('button').focus()}
-    else{if(v.secim)ekle(v.secim,'ben');yanit(v)}}
-  catch{ekle('Bağlantı kurulamadı. Yeniden deneyin.','bot');k.querySelectorAll('button').forEach(x=>x.disabled=false)}
-  b.disabled=false}
-ekle('Merhaba, randevu asistanıyım. Hangi gün, ne yaptırmak istersiniz?\nÖrneğin: "yarın 3 gibi sakal"','bot');
-document.getElementById('f').onsubmit=async e=>{
-  e.preventDefault();const mesaj=g.value.trim();if(!mesaj||b.disabled)return;
-  ekle(mesaj,'ben');g.value='';b.disabled=true;
-  try{const y=await fetch('/api/mesaj',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({oturum,mesaj})});
-    const v=await y.json();y.ok?yanit(v):ekle(v.hata,'bot')}
-  catch{ekle('Bağlantı kurulamadı. Sunucunun açık olduğundan emin olup yeniden deneyin.','bot')}
-  b.disabled=false;g.focus()};
-// Sesli mesaj: kayıt yalnızca dükkânın bilgisayarına gider
-if(__SES__&&navigator.mediaDevices&&window.MediaRecorder){mik.hidden=false;let k=null,sayac;
-  const bitir=()=>{if(k&&k.state==='recording')k.stop()};
-  mik.onclick=async()=>{if(k)return bitir();
-    let akim;try{akim=await navigator.mediaDevices.getUserMedia({audio:true})}catch{return ekle('Mikrofona izin verilmedi. Yazarak devam edebilirsiniz.','bot')}
-    const p=[];k=new MediaRecorder(akim);k.ondataavailable=e=>p.push(e.data);
-    k.onstop=async()=>{clearTimeout(sayac);akim.getTracks().forEach(t=>t.stop());const tur=k.mimeType.split(';')[0]||'audio/webm';k=null;
-      mik.className='';mik.textContent='Dinliyorum...';mik.disabled=b.disabled=true;
-      try{const y=await fetch('/api/ses',{method:'POST',headers:{'Content-Type':tur,'X-Oturum':oturum},body:new Blob(p,{type:tur})}),v=await y.json();
-        if(v.metin)ekle(v.metin,'ben');y.ok?yanit(v):ekle(v.hata,'bot')}catch{ekle('Ses gönderilemedi. Yeniden deneyin.','bot')}
-      mik.textContent='Konuş';mik.disabled=b.disabled=false};
-    k.start();mik.className='acik';mik.textContent='Bitir';sayac=setTimeout(bitir,60000)}}
-// Onay, red ve iptal haberleri
-setInterval(async()=>{if(document.hidden)return;
-  try{const y=await fetch('/api/bildirimler',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({oturum})});
-    if(y.ok)for(const m of(await y.json()).mesajlar)ekle(m,'bot')}catch{}},4000);
-</script></body></html>
+</footer>
+<dialog id="menu" aria-labelledby="menuBaslik"><h2 id="menuBaslik">Seçenekler</h2>
+<button type="button" id="takvimEkle">Randevumu takvimime ekle</button>
+<button type="button" id="temizle">Bu cihazdaki sohbeti temizle</button>
+<button type="button" id="veriSil" class="tehlike">Bilgilerimi sil</button>
+<button type="button" id="menuKapat">Kapat</button></dialog>
+<dialog id="soru"><p id="soruMetin"></p><div class="sira"><button type="button" id="soruEvet" class="ana"></button><button type="button" id="soruHayir">Vazgeç</button></div></dialog>
+<script src="/sohbet.js"></script></body></html>

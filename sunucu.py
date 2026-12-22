@@ -5,8 +5,11 @@ Varsayılan olarak yalnızca bu bilgisayardan açılır.
   python sunucu.py --sifre-sifirla   unutulan berber şifresini siler
 """
 import argparse
+import csv
+import hashlib
 import html
 import importlib.util
+import io
 import ipaddress
 import json
 import re
@@ -21,7 +24,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from giris import SURE, Bekle, Giris
-from model_anlama import MODEL, isit
+from model_anlama import DEVRE, MODEL, isit
 from sekreter import Sekreter
 from asistan import Asistan
 from ses import MODEL as SES_MODELI
@@ -33,6 +36,15 @@ from veritabani import Dolu, Veritabani
 KOK = Path(__file__).parent
 WEB = KOK / "web"
 EN_BUYUK_SES = 2_000_000  # bayt
+SICAK_TUT = 20 * 60  # saniye: dükkân açıkken bu kadar kullanılmayan model yeniden ısıtılır; Ollama 30 dakikada bellekten atar
+# Sayfaların dışarıdan hiçbir şey yüklemesine ve dışarıya hiçbir şey göndermesine izin verilmez
+GUVENLIK = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+            "Permissions-Policy": "camera=(), geolocation=()",
+            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                                       "connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"}
+STATIK = {"/ortak.css": "text/css", "/sohbet.css": "text/css", "/berber.css": "text/css", "/sohbet.js": "text/javascript",
+          "/berber.js": "text/javascript", "/giris.js": "text/javascript", "/simge.svg": "image/svg+xml"}
+KOMUTLAR = ("bossaatler", "randevum", "fiyatlar", "yardim")
 
 
 def gizlilik_metni(vt):
@@ -49,6 +61,18 @@ def qr(adres):
     return segno.make(adres, error="m").svg_inline(scale=5, border=2)
 
 
+class Dosya:
+    """JSON yerine indirilecek dosya döndüren işlemler için."""
+
+    def __init__(self, ad, tur, veri):
+        self.ad, self.tur, self.veri = ad, tur, veri
+
+
+def tablo_hucresi(x):
+    """Müşterinin yazdığı ad "=..." ile başlıyorsa tablo programı onu formül sanmasın."""
+    return "'" + x if isinstance(x, str) and x[:1] in "=+-@\t\r" and x else x
+
+
 class Cok(Exception):
     """Kişi mesaj sınırını aştı veya dükkân tarafından engellendi."""
 
@@ -58,7 +82,7 @@ class Uygulama:
 
     def __init__(self, vt, model=None, ses=None):
         self.vt, self.sohbet, self.giris, self.ses = vt, Sohbet(vt, model=model), Giris(vt), ses
-        self.hiz = HizSiniri()
+        self.hiz, self.telegram_acik = HizSiniri(), lambda: False
         # Aynı müşterinin iki mesajı birbirinin durumunu ezmesin; başka müşteriler birbirini beklemesin
         self.kilitler = [threading.Lock() for _ in range(64)]
 
@@ -66,7 +90,7 @@ class Uygulama:
     @staticmethod
     def _oturum(v):
         oturum = str(v["oturum"])
-        # Telegram müşterilerinin (tg-) ve esnafın oturumu web üzerinden kullanılamaz
+        # Telegram müşterilerinin (tg-), esnafın ve berber asistanının oturumu web üzerinden kullanılamaz
         if not re.fullmatch(r"[\w-]{8,64}", oturum) or oturum.startswith(("tg-", "esnaf", "asistan")):
             raise ValueError("Oturum geçersiz.")
         return oturum
@@ -91,14 +115,43 @@ class Uygulama:
         self._kapi(oturum, adres)
         return self._cevapla(oturum, mesaj)
 
-    def dokun(self, v, adres=""):
-        """Sohbetteki bir düğmeye dokunulması. secim None ise yalnızca gösterilen gün değişmiştir."""
+    def _dugme_kapisi(self, v, adres):
+        """Düğme ve menü istekleri: yapay zekâyı çalıştırmadıkları için sınırları daha geniştir."""
         oturum = self._oturum(v)
         if self.vt.engelli_mi(oturum):
             raise Cok(ENGEL)
         for kim, kat in ((f"adres:{adres}-dugme", DUGME_KATI * ADRES_KATI), (f"{oturum}-dugme", DUGME_KATI)):
             if asim := self.hiz.dene(kim, kat=kat):
                 raise Cok(uyari(asim[0], asim[1], self.sohbet.iletisim_sozu()))
+        return oturum
+
+    def komut(self, v, adres=""):
+        """Sohbetin altındaki hazır düğmeler; Telegram menüsündekilerle aynı yanıtları verir."""
+        if v["ad"] not in KOMUTLAR:
+            raise ValueError("Komut bulunamadı.")
+        oturum = self._dugme_kapisi(v, adres)
+        with self.kilitler[hash(oturum) % len(self.kilitler)]:
+            metin, dugmeler = self.sohbet.komut(oturum, v["ad"])
+        return {"cevap": metin, "dugmeler": dugmeler}
+
+    def randevularim(self, v, adres=""):
+        """Müşterinin kendi randevuları; "Takvime ekle" düğmesi bunlardan dosya oluşturur."""
+        oturum = self._dugme_kapisi(v, adres)
+        return {"isletme": self.sohbet.isletme, "randevular": [
+            {k: r[k] for k in ("id", "baslangic", "bitis", "hizmetler", "durum")} for r in self.vt.randevularim(oturum, datetime.now())]}
+
+    def veri_sil(self, v, adres=""):
+        """Silme hakkı engelliyken ve mesaj sınırı dolmuşken de geçerlidir."""
+        oturum = self._oturum(v)
+        if self.hiz.dene(f"adres:{adres}-sil", kat=ADRES_KATI) or self.hiz.dene(f"{oturum}-sil"):
+            raise Cok("Çok sık denediniz. Biraz sonra yeniden deneyin.")
+        with self.kilitler[hash(oturum) % len(self.kilitler)]:
+            silindi, metin = self.sohbet.veri_sil(oturum)
+        return {"silindi": silindi, "cevap": metin}
+
+    def dokun(self, v, adres=""):
+        """Sohbetteki bir düğmeye dokunulması. secim None ise yalnızca gösterilen gün değişmiştir."""
+        oturum = self._dugme_kapisi(v, adres)
         with self.kilitler[hash(oturum) % len(self.kilitler)]:
             try:
                 metin, dugmeler, secim = self.sohbet.dokun(oturum, str(v["veri"]))
@@ -137,7 +190,40 @@ class Uygulama:
         return {"hizmetler": self.vt.hizmetler(True), "berberler": berberler, "once_sor": self.vt.ayar("once_sor") == "1",
                 "isletme": self.vt.ayar("isletme", "Örnek Berber"), "iletisim": self.vt.ayar("iletisim", ""),
                 "bilgiler": self.vt.bilgiler(), "ek_bilgi": self.vt.ayar("ek_bilgi", ""),
+                "kurallar": self.vt.kurallar(), "izinler": self.vt.izinler(datetime.now()),
                 "calisma": {u["id"]: self.vt.calisma(u["id"]) for u in berberler}}
+
+    def gunler(self, s):
+        return {"gunler": self.vt.gunler(date.fromisoformat(s["ilk"]), min(max(int(s.get("adet", 14)), 1), 42),
+                                         int(s["berber"]) if s.get("berber") else None)}
+
+    def rapor(self, s):
+        return self.vt.rapor(date.fromisoformat(s["ilk"]), date.fromisoformat(s["son"]))
+
+    def disa_aktar(self, s):
+        """Excel'in Türkçe sürümünde çift tıklayınca doğru açılan tablo: noktalı virgül ve BOM."""
+        ilk, son = date.fromisoformat(s["ilk"]), date.fromisoformat(s["son"])
+        if not 0 <= (son - ilk).days <= 366:
+            raise ValueError("En fazla bir yıllık kayıt indirilebilir.")
+        cikti = io.StringIO()
+        csv.writer(cikti, delimiter=";", lineterminator="\r\n").writerows(
+            [tablo_hucresi(x) for x in satir] for satir in self.vt.disa_aktar(ilk, son))
+        return Dosya(f"randevular-{ilk}-{son}.csv", "text/csv; charset=utf-8", b"\xef\xbb\xbf" + cikti.getvalue().encode())
+
+    def gecikme_plani(self, s):
+        return {"plan": self.vt.gecikme_plani(int(s["berber"]), int(s["dk"]), datetime.now())}
+
+    def saglik(self, s):
+        """Ayarlar'daki sistem durumu. Hiçbir satır kişisel bilgi içermez."""
+        yol = Path(self.vt.yol)
+        yedekler = sorted((yol.parent / "yedek" / yol.stem).glob("randevu-????-??-??.db"))
+        bosta = DEVRE.bosta()
+        return {"model": {"acik": bool(self.sohbet.model), "hazir": bosta is not None, "sure": DEVRE.sure and round(DEVRE.sure, 1),
+                          "neden": DEVRE.neden},
+                "ses": {"acik": bool(self.ses), "hazir": bool(getattr(self.ses, "model", None)), "neden": getattr(self.ses, "hata", None) or ""},
+                "telegram": {"kurulu": bool(self.vt.ayar("telegram_bot")), "hazir": bool(self.telegram_acik())},
+                "yedek": yedekler[-1].stem[-10:] if yedekler else None, "yedek_sayisi": len(yedekler),
+                "boyut": yol.stat().st_size if yol.exists() else 0}
 
     def telegram(self, s):
         bot = self.vt.ayar("telegram_bot")
@@ -166,6 +252,27 @@ class Uygulama:
     def iptal(self, v):
         return {"tamam": self.vt.esnaf_iptal(int(v["id"]), datetime.now())}
 
+    def toplu_iptal(self, v):
+        """İzin günlerine denk gelen randevular gibi, birden fazla randevunun tek seferde iptali."""
+        if not isinstance(v["idler"], list) or len(v["idler"]) > 200:
+            raise ValueError("Randevu listesi geçersiz.")
+        simdi, sayi = datetime.now(), 0
+        with self.vt.toplu() as t:
+            for id in {int(i) for i in v["idler"]}:
+                sayi += self.vt.esnaf_iptal(id, simdi) or self.vt.karar_ver(id, False, simdi)
+            t.kaydet()
+        return {"sayi": sayi}
+
+    def tasi(self, v):
+        bas = datetime.fromisoformat(f"{v['tarih']}T{v['saat']}")
+        if bas.tzinfo:
+            raise ValueError("Saat geçersiz.")
+        return {"tamam": self.vt.esnaf_tasi(int(v["id"]), bas, datetime.now())}
+
+    def gecikme(self, v):
+        plan = self.vt.gecikme_plani(int(v["berber"]), int(v["dk"]), datetime.now(), True)
+        return {"haber": sum(r["haber"] for r in plan), "botsuz": [{k: r[k] for k in ("ad", "telefon", "yeni_saat")} for r in plan if r["botsuz"]]}
+
     def durum(self, v):
         return {"tamam": self.vt.durum_isaretle(int(v["id"]), v["durum"], datetime.now())}
 
@@ -186,8 +293,20 @@ class Uygulama:
         return {"tamam": True}
 
     def calisma(self, v):
-        self.vt.calisma_kaydet(v["berber"], v["gun"], v["acik"], v["acilis"], v["kapanis"])
+        self.vt.calisma_kaydet(v["berber"], v["gun"], v["acik"], v["acilis"], v["kapanis"],
+                               str(v.get("mola_bas") or ""), str(v.get("mola_bit") or ""))
         return {"tamam": True}
+
+    def kurallar(self, v):
+        self.vt.kurallar_kaydet(v)
+        return {"tamam": True}
+
+    def izin(self, v):
+        return {"etkilenen": self.vt.izin_ekle(int(v["berber"]) if v.get("berber") else None, date.fromisoformat(v["ilk"]),
+                                               date.fromisoformat(v["son"]), v.get("aciklama"), datetime.now())}
+
+    def izin_sil(self, v):
+        return {"tamam": self.vt.izin_sil(int(v["id"]))}
 
     def berber(self, v):
         id = int(v["id"]) if v.get("id") else None
@@ -235,34 +354,56 @@ class Uygulama:
     def musteri_sil(self, v):
         return {"tamam": self.vt.musteri_sil(int(v["id"]), datetime.now())}
 
+    def musteri_duzelt(self, v):
+        return {"tamam": self.vt.musteri_duzelt(int(v["id"]), v["ad"], v.get("telefon"), datetime.now())}
+
     def musteri(self, v):
         self.vt.musteri_notu(int(v["id"]), v["notu"])
         return {"tamam": True}
 
 
-ACIK = {"/api/mesaj": "mesaj", "/api/dokun": "dokun", "/api/bildirimler": "bildirimler"}
-OKUMA = {f"/api/panel/{ad}": ad for ad in ("ozet", "gun", "ayarlar", "musteriler", "gecmis", "telegram")}
+ACIK = {f"/api/{ad}": ad for ad in ("mesaj", "dokun", "bildirimler", "komut", "randevularim", "veri_sil")}
+OKUMA = {f"/api/panel/{ad}": ad for ad in ("ozet", "gun", "ayarlar", "musteriler", "gecmis", "telegram", "gunler", "rapor",
+                                           "disa_aktar", "gecikme_plani", "saglik")}
 YAZMA = {f"/api/panel/{ad}": ad for ad in ("saat", "karar", "iptal", "durum", "randevu", "hizmet", "calisma", "berber",
                                            "once_sor", "musteri", "musteri_sil", "isletme", "bilgiler", "telegram_esle",
-                                           "telegram_sil", "engel")}
+                                           "telegram_sil", "engel", "toplu_iptal", "tasi", "gecikme", "kurallar", "izin",
+                                           "izin_sil", "musteri_duzelt")}
 
 
 class Istek(BaseHTTPRequestHandler):
     uygulama = None  # sunucu_kur doldurur
 
-    def _gonder(self, kod, veri, tur="application/json; charset=utf-8", cerez=None):
+    def _gonder(self, kod, veri, tur="application/json; charset=utf-8", cerez=None, ek=None):
         govde = veri if isinstance(veri, bytes) else json.dumps(veri, ensure_ascii=False).encode()
         self.send_response(kod)
         self.send_header("Content-Type", tur)
         self.send_header("Content-Length", str(len(govde)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
+        for ad, deger in {"Cache-Control": "no-store", **GUVENLIK, **(ek or {})}.items():
+            self.send_header(ad, deger)
         if cerez is not None:
             omur = SURE if cerez else 0
             self.send_header("Set-Cookie", f"panel={cerez}; HttpOnly; SameSite=Strict; Path=/; Max-Age={omur}")
         self.end_headers()
         self.wfile.write(govde)
+
+    def _statik(self, yol):
+        """Sayfaların biçim ve betik dosyaları. Tarayıcı saklar ama her açılışta değişip değişmediğini sorar."""
+        veri = (WEB / yol[1:]).read_bytes()
+        iz = f'"{hashlib.sha256(veri).hexdigest()[:16]}"'
+        ek = {"Cache-Control": "no-cache", "ETag": iz}
+        if self.headers.get("If-None-Match") == iz:
+            return self._gonder(304, b"", STATIK[yol], ek=ek)
+        self._gonder(200, veri, STATIK[yol] + ("" if yol.endswith(".svg") else "; charset=utf-8"), ek=ek)
+
+    def _tanitim(self, berber):
+        """Telefonun ana ekranına eklenince görünecek ad ve simge."""
+        ad = self.uygulama.sohbet.isletme
+        self._gonder(200, {"name": ad + (" berber ekranı" if berber else ""), "short_name": "Berber ekranı" if berber else ad[:20],
+                           "start_url": "/berber" if berber else "/", "display": "standalone", "lang": "tr",
+                           "background_color": "#f6f3ee", "theme_color": "#1f3a3d",
+                           "icons": [{"src": "/simge.svg", "sizes": "any", "type": "image/svg+xml"}]},
+                     "application/manifest+json; charset=utf-8")
 
     def _adres_uygun(self):
         """Yalnızca localhost veya doğrudan IP. Başka bir alan adı bu bilgisayara yönlendirilerek kullanılamaz."""
@@ -284,7 +425,10 @@ class Istek(BaseHTTPRequestHandler):
 
     def _calistir(self, is_):
         try:
-            self._gonder(200, is_())
+            sonuc = is_()
+            if isinstance(sonuc, Dosya):
+                return self._gonder(200, sonuc.veri, sonuc.tur, ek={"Content-Disposition": f'attachment; filename="{sonuc.ad}"'})
+            self._gonder(200, sonuc)
         except Cok as e:
             self._gonder(429, {"hata": str(e)})
         except Dolu:
@@ -298,6 +442,12 @@ class Istek(BaseHTTPRequestHandler):
         if not self._adres_uygun():
             return self._gonder(403, {"hata": "Bu adresten açılmaz."})
         u, g = urlparse(self.path), self.uygulama.giris
+        if u.path in STATIK:
+            return self._statik(u.path)
+        if u.path in ("/uygulama.webmanifest", "/berber.webmanifest"):
+            return self._tanitim(u.path.startswith("/berber"))
+        if u.path == "/api/dukkan":
+            return self._calistir(lambda: {"isletme": self.uygulama.sohbet.isletme, **self.uygulama.vt.dukkan_durumu(datetime.now())})
         if u.path == "/":
             ad = html.escape(self.uygulama.sohbet.isletme).encode()
             sayfa = (WEB / "sohbet.html").read_bytes().replace(b"__ISLETME__", ad)
@@ -391,6 +541,7 @@ def zamanlayici(vt, yedek_klasoru):
     while True:
         simdi = datetime.now()
         for is_ in (lambda: vt.suresi_dolanlar(simdi), lambda: vt.bekleme_isle(simdi), lambda: vt.hatirlatma_uret(simdi),
+                    lambda: vt.sabah_ozeti(simdi),
                     lambda: vt.yedekle(yedek_klasoru, simdi) and vt.temizle(simdi)):
             try:
                 is_()
@@ -399,10 +550,21 @@ def zamanlayici(vt, yedek_klasoru):
         saat.sleep(20)
 
 
-def modeli_hazirla(model):
-    hata = isit(model)
-    print(f"Yapay zekâ hazır: {model}" if not hata else
-          f"Yapay zekâ kullanılamıyor, bot kurallarla çalışıyor. Neden: {hata}", flush=True)
+def modeli_hazirla(vt, model):
+    """Modeli belleğe yükler ve dükkân açıkken orada tutar. Ollama sonradan açılırsa program yeniden başlatılmadan bağlanır."""
+    onceki = None  # yalnızca durum değişince yazılır
+    while True:
+        try:
+            bosta = DEVRE.bosta()
+            if bosta is None or (bosta > SICAK_TUT and vt.dukkan_durumu(datetime.now())["acik"]):
+                hata = isit(model)
+                if bool(hata) != onceki:
+                    onceki = bool(hata)
+                    print(f"Yapay zekâ hazır: {model}" if not hata else
+                          f"Yapay zekâ kullanılamıyor, bot kurallarla çalışıyor. Neden: {hata}", flush=True)
+        except Exception as e:  # veritabanı o an meşgulse sonraki turda yeniden bakılır
+            print(f"Model hazırlama hatası: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        saat.sleep(60)
 
 
 def sesi_hazirla(ses):
@@ -421,6 +583,7 @@ def telegrami_baslat(vt, sohbet, ses, hiz):
         return print("Telegram kapalı: .env dosyasında TELEGRAM_ANAHTARI yok.", flush=True)
     botu = TelegramBotu(vt, sohbet, esnaf, gizlilik_metni(vt), ses, hiz=hiz)
     threading.Thread(target=baslat, args=(botu, anahtar), daemon=True).start()
+    return botu
 
 
 def ag_adresi():
@@ -459,9 +622,10 @@ def main():
         threading.Thread(target=sesi_hazirla, args=(ses,), daemon=True).start()
     if not s.telegram_yok:
         uygulama = sunucu.RequestHandlerClass.uygulama
-        telegrami_baslat(vt, uygulama.sohbet, ses, uygulama.hiz)
+        if botu := telegrami_baslat(vt, uygulama.sohbet, ses, uygulama.hiz):
+            uygulama.telegram_acik = lambda: botu.bagli
     if model:
-        threading.Thread(target=modeli_hazirla, args=(model,), daemon=True).start()
+        threading.Thread(target=modeli_hazirla, args=(vt, model), daemon=True).start()
     for ad in ["127.0.0.1"] + ([ag_adresi()] if s.ag and ag_adresi() else []):
         print(f"Müşteri sohbeti: http://{ad}:{s.port}   Berber ekranı: http://{ad}:{s.port}/berber", flush=True)
     sunucu.serve_forever()

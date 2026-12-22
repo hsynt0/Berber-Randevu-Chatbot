@@ -1,0 +1,24 @@
+body{height:100dvh;display:flex;flex-direction:column;max-width:680px;margin:auto}
+header{display:flex;align-items:center;gap:12px;padding:10px 8px 10px 14px;background:#1f3a3d;color:#fff}
+header img{width:38px;border-radius:10px;box-shadow:0 0 0 1px #ffffff38}header .ad{flex:1;min-width:0}
+header h1{font-size:17px;margin:0;overflow-wrap:anywhere}#durum{font-size:13px;color:#d6e4e0;min-height:19px}
+#durum::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:#a9a39a}#durum:empty::before{display:none}#durum.acik::before{background:#5fd39a}
+#menuAc,#menuAc:hover{background:none;border:0;color:#fff;padding:9px 11px}#menuAc:focus-visible{outline-color:#fff;outline-offset:-3px}
+#akis{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:8px;overscroll-behavior:contain}
+.m{max-width:84%;padding:10px 13px;border-radius:16px;white-space:pre-line;overflow-wrap:anywhere;animation:gel .18s ease-out}
+.bot{background:var(--yuzey);align-self:flex-start;border-bottom-left-radius:5px;box-shadow:var(--golge)}.ben{background:var(--ben);align-self:flex-end;border-bottom-right-radius:5px}
+.ayrac{align-self:center;font-size:13px;color:var(--soluk);padding:4px 0}
+@keyframes gel{from{opacity:0;transform:translateY(6px)}}
+.yaziyor{display:flex;gap:5px;padding:15px}.yaziyor i{width:7px;height:7px;border-radius:50%;background:var(--soluk);animation:nokta 1.1s infinite}.yaziyor i:nth-child(2){animation-delay:.18s}.yaziyor i:nth-child(3){animation-delay:.36s}
+@keyframes nokta{0%,60%,100%{opacity:.3}30%{opacity:1}}
+.d{align-self:flex-start;display:flex;flex-direction:column;gap:6px;width:min(100%,420px)}.d>div{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px}
+.d .saat{grid-template-columns:repeat(4,minmax(0,1fr))}
+.d button{padding:8px 6px;border-color:var(--ana);color:var(--ana);font-size:15px;font-variant-numeric:tabular-nums}
+footer{background:var(--yuzey);border-top:1px solid var(--cizgi);padding:10px 12px calc(8px + env(safe-area-inset-bottom))}
+#kisayol{display:flex;gap:6px;overflow-x:auto;padding:3px;margin:-3px -3px 7px;scrollbar-width:none}
+#kisayol button{white-space:nowrap;flex:1 0 auto;border-radius:22px;padding:6px 13px;font-size:14px;background:var(--yuzey2);border-color:transparent}
+form{display:flex;gap:8px}form input{flex:1;min-width:0}
+#mik.acik{background:var(--hata);border-color:var(--hata);color:var(--yuzey)}
+.alt{padding-top:7px;font-size:13px;color:var(--soluk)}
+#menu[open]{display:grid;gap:10px}
+@media(min-width:720px){body{border-inline:1px solid var(--cizgi)}}
