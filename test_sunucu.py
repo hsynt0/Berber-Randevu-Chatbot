@@ -101,6 +101,15 @@ class Sunucu(unittest.TestCase):
         self.assertEqual(de()[0], 200)
         self.assertEqual(self.iste("/api/panel/engel", {"oturum": "a b'", "engel": True})[0], 400)
 
+    def test_panelden_berber_silme(self):
+        self.assertEqual(self.iste("/api/panel/berber_sil", {"id": 1})[0], 401)
+        self.iste("/api/sifre", {"sifre": "deneme-sifresi"})
+        ali = self.iste("/api/panel/berber", {"ad": "Ali"})[1]["id"]
+        self.assertEqual(self.iste("/api/panel/berber_sil", {"id": ali})[1], {"silindi": False, "gelecek": 0})
+        self.assertTrue(self.iste("/api/panel/berber_sil", {"id": ali, "gelecek": 0})[1]["silindi"])
+        self.assertEqual([b["ad"] for b in self.iste("/api/panel/ayarlar")[1]["berberler"]], ["Usta"])
+        self.assertEqual(self.iste("/api/panel/berber_sil", {"id": 1, "gelecek": 0})[0], 400)
+
     def test_yanlis_deneme_bekletir(self):
         an = [0]
         g = Giris(self.vt, saat=lambda: an[0])

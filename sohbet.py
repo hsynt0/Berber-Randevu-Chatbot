@@ -103,6 +103,10 @@ class Sohbet:
         # Geçmişte kalan yarım konuşma yeni güne taşınmasın
         if d["tarih"] and date.fromisoformat(d["tarih"]) < simdi.date():
             d = {**BOS, "ad": d["ad"], "telefon": d["telefon"]}
+        if d["berber"] or d["ozet"]:  # yarım konuşmadaki berber bu arada silinmiş veya işi bırakmış olabilir
+            calisan = {b["id"] for b in self.vt.berberler()}
+            d["berber"] = d["berber"] if d["berber"] in calisan else None
+            d["ozet"] = d["ozet"] if d["ozet"] and d["ozet"][0] in calisan else None  # yeni özet yeniden onaylatılır
         d.update(dugme=None, kisa=None)
         metin = is_(d, simdi)
         tur, kisa = d.pop("dugme"), d.pop("kisa")

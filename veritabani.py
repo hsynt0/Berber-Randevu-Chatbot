@@ -318,7 +318,8 @@ class Veritabani:
     # --- berberler ---
     @staticmethod
     def _berberler(b, hepsi=False):
-        return b.execute("SELECT * FROM berber" + ("" if hepsi else " WHERE aktif=1") + " ORDER BY id").fetchall()
+        # aktif: 1 çalışıyor, 0 çalışmıyor, -1 silindi (geçmiş randevuları raporda kalsın diye satırı durur)
+        return b.execute(f"SELECT * FROM berber WHERE aktif{'>=0' if hepsi else '=1'} ORDER BY id").fetchall()
 
     def berberler(self, hepsi=False):
         with self.baglan() as b:
@@ -334,7 +335,7 @@ class Veritabani:
             if id is None:
                 id = b.execute("INSERT INTO berber(ad) VALUES(?)", (ad,)).lastrowid
                 b.execute("INSERT INTO calisma SELECT ?,gun,acik,acilis,kapanis,mola_bas,mola_bit FROM calisma"
-                          " WHERE berber=(SELECT MIN(id) FROM berber)", (id,))
+                          " WHERE berber=(SELECT MIN(id) FROM berber WHERE aktif>=0)", (id,))
                 return id
             if not aktif:
                 if not [r for r in self._berberler(b) if r["id"] != id]:
@@ -342,8 +343,38 @@ class Veritabani:
                 if b.execute("SELECT 1 FROM randevu WHERE berber=? AND durum IN ('aktif','bekliyor') AND bitis>?",
                              (id, yaz(simdi or datetime.now()))).fetchone():
                     raise ValueError("Bu berberin gelecek randevuları var. Önce onları iptal edin.")
-            b.execute("UPDATE berber SET ad=?,aktif=? WHERE id=?", (ad, int(bool(aktif)), id))
+            b.execute("UPDATE berber SET ad=?,aktif=? WHERE id=? AND aktif>=0", (ad, int(bool(aktif)), id))
             return id
+
+    def berber_sil(self, id, simdi, gelecek=None):
+        """Berberi siler, gelecek randevularını iptal edip müşterilere haber verir. gelecek: berberin ekranda onayladığı
+        randevu sayısı; sayı tutmuyorsa hiçbir şey silinmez, doğru sayı döner."""
+        with self.baglan(True) as b:
+            if not b.execute("SELECT 1 FROM berber WHERE id=? AND aktif>=0", (id,)).fetchone():
+                raise ValueError("Bu berber zaten silinmiş.")
+            if not [r for r in self._berberler(b) if r["id"] != id]:
+                raise ValueError("En az bir çalışan berber kalmalı.")
+            liste = b.execute("SELECT * FROM randevu WHERE berber=? AND durum IN ('aktif','bekliyor') AND baslangic>? ORDER BY baslangic",
+                              (id, yaz(simdi))).fetchall()
+            if gelecek != len(liste):
+                return {"silindi": False, "gelecek": len(liste)}
+            for r in liste:
+                self._bildir(b, r["oturum"], f"{r['id']}:berber_silindi", f"Üzgünüz, {acik_tarih(r['baslangic'])} "
+                             + ("randevunuz" if r["durum"] == "aktif" else "randevu isteğiniz") +
+                             f" ({r['hizmetler']}) dükkân tarafından iptal edildi. Yeni bir saat için yazabilirsiniz.", simdi, r["id"])
+                b.execute("UPDATE randevu SET durum='iptal',iptal_eden='esnaf' WHERE id=?", (r["id"],))
+            # Bu berberi bekleyenler sıradan düşmez, dükkânda boşalan yeri bekler
+            b.execute("UPDATE bekleme SET durum='sirada',teklif_bas=NULL,teklif_bit=NULL,teklif_son=NULL"
+                      " WHERE durum='teklif' AND teklif_berber=?", (id,))
+            b.execute("UPDATE bekleme SET teklif_berber=NULL WHERE teklif_berber=?", (id,))
+            b.execute("UPDATE bekleme SET berber=NULL WHERE berber=?", (id,))
+            for tablo in ("izin", "kapali", "calisma"):
+                b.execute(f"DELETE FROM {tablo} WHERE berber=?", (id,))
+            if b.execute("SELECT 1 FROM randevu WHERE berber=?", (id,)).fetchone():
+                b.execute("UPDATE berber SET aktif=-1 WHERE id=?", (id,))
+            else:
+                b.execute("DELETE FROM berber WHERE id=?", (id,))
+            return {"silindi": True, "gelecek": len(liste)}
 
     # --- hizmet ve çalışma saatleri ---
     def hizmetler(self, hepsi=False):

@@ -90,6 +90,49 @@ class Izin(Temel):
         self.assertEqual(self.vt.izinler(SIMDI), [])
 
 
+class BerberSilme(Temel):
+    def test_randevusuz_berber_silinir(self):
+        ali = self.vt.berber_kaydet("Ali")
+        self.assertEqual(self.vt.berber_sil(ali, SIMDI), {"silindi": False, "gelecek": 0})  # sayı onaylanmadan silinmez
+        self.assertTrue(self.vt.berber_sil(ali, SIMDI, 0)["silindi"])
+        self.assertEqual([b["ad"] for b in self.vt.berberler(True)], ["Usta"])
+        with self.assertRaises(ValueError):
+            self.vt.berber_sil(1, SIMDI, 0)  # son berber
+        self.assertEqual(len(self.vt.calisma(self.vt.berber_kaydet("Ali"))), 7)  # aynı adla yeniden eklenebilir
+
+    def test_yarim_konusma_silinen_berberde_kalmaz(self):
+        ali = self.vt.berber_kaydet("Ali")
+        for m in ("yarın 15:00 saç Ali ustaya", "Can"):
+            y = self.sohbet.cevapla("can", m, SIMDI)
+        self.assertIn("Berber: Ali", y)
+        self.vt.berber_sil(ali, SIMDI, 0)
+        self.assertIn("Onaylıyor musunuz", self.sohbet.cevapla("can", "evet", SIMDI))  # başka berbere sessizce yazılmaz
+        self.assertEqual(self.vt.randevularim("can", SIMDI), [])
+        self.assertIn("kaydedildi", self.sohbet.cevapla("can", "evet", SIMDI))
+        self.assertEqual(self.vt.randevularim("can", SIMDI)[0]["berber"], 1)
+
+    def test_gelecek_randevular_iptal_edilir_gecmis_kalir(self):
+        ali = self.vt.berber_kaydet("Ali")
+        al = lambda kim, an, simdi=SIMDI: self.vt.randevu_olustur(kim, kim.title(), None, [self.sac], an, simdi, berber=ali)["id"]
+        eski = al("eda", datetime(2026, 12, 14, 11), SIMDI - timedelta(days=2))
+        al("can", datetime(2026, 12, 16, 11))
+        self.vt.ayar_yaz("once_sor", "1")
+        al("naz", datetime(2026, 12, 16, 12))
+        self.vt.izin_ekle(ali, date(2026, 12, 20), date(2026, 12, 20), "", SIMDI)
+        self.assertEqual(self.vt.berber_sil(ali, SIMDI, 1), {"silindi": False, "gelecek": 2})  # arada yeni randevu gelmiş
+        self.assertEqual(self.vt.bildirim_al("can", SIMDI), [])
+        self.assertTrue(self.vt.berber_sil(ali, SIMDI, 2)["silindi"])
+        self.assertIn("randevunuz (Saç kesimi) dükkân tarafından iptal", self.vt.bildirim_al("can", SIMDI)[0])
+        self.assertIn("randevu isteğiniz", self.vt.bildirim_al("naz", SIMDI)[-1])
+        self.assertEqual(self.vt.izinler(SIMDI), [])
+        self.assertEqual(len(self.vt.berberler(True)), 1)
+        with self.vt.baglan() as b:
+            self.assertEqual(b.execute("SELECT durum FROM randevu WHERE id=?", (eski,)).fetchone()[0], "aktif")
+        self.assertEqual(self.vt.randevu_olustur("oya", "Oya", None, [self.sac], datetime(2026, 12, 16, 11), SIMDI)["berber"], 1)
+        with self.assertRaises(Dolu):
+            self.vt.randevu_olustur("ela", "Ela", None, [self.sac], datetime(2026, 12, 17, 11), SIMDI, berber=ali)
+
+
 class Mola(Temel):
     def setUp(self):
         super().setUp()

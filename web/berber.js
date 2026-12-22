@@ -202,13 +202,20 @@ const alan=(ad,o)=>{const i=yap('input',o);return[i,yap('label',{},yap('span',{}
 const dkSoz=n=>n?n%60?n+' dakika kalana kadar':n/60+' saat kalana kadar':'Randevu saatine kadar';
 function secimDoldur(s,degerler,deger,yazi){s.replaceChildren(...[...new Set([...degerler,deger])].sort((a,b)=>a-b).map(n=>yap('option',{value:n},yazi(n))));s.value=deger}
 let ayarVeri;
+// Önce gelecek randevu sayısı sorulur; berber bu sayıyı görüp onaylamadan silinmez
+async function berberSil(u){await dene(async()=>{
+  let s=await iste('panel/berber_sil',{id:u.id});
+  while(!s.silindi){const n=s.gelecek;
+    if(!await sor(n?`${u.ad} silinsin mi? Gelecek ${n} randevusu iptal edilecek. Sohbetten yazan müşterilere haber gidecek, diğerlerine sizin haber vermeniz gerekiyor.`:`${u.ad} silinsin mi?`,n?'Sil ve iptal et':'Sil'))return;
+    s=await iste('panel/berber_sil',{id:u.id,gelecek:n})}
+  izler={};await ayarYenile();await ozetAl();soyle(u.ad+' silindi.')})}
 async function ayarYenile(){
   const v=ayarVeri=await iste('panel/ayarlar'),k=v.kurallar,acik=v.berberler.filter(u=>u.aktif);$('onceSor').checked=v.once_sor;$('dAd').value=v.isletme;$('dIletisim').value=v.iletisim;bilgiCiz(v.bilgiler);$('ekBilgi').value=v.ek_bilgi;
   secimDoldur($('kIptal'),[0,30,60,120,180,360,720,1440],k.iptal_siniri,dkSoz);secimDoldur($('kGelmeyen'),[0,1,2,3,5],k.gelmeyen_siniri,n=>n?`${n} kez gelmeyenin randevusu önce bana sorulsun`:'Ayrı bir kural uygulanmasın');
   $('kUfuk').value=k.ufuk;$('k24').checked=!!k.hatirlat_24;$('k1').checked=!!k.hatirlat_1;$('kSabah').checked=!!k.sabah_ozeti;
-  $('berberler').replaceChildren(...[...v.berberler,{ad:'',aktif:1}].map(u=>{
+  $('berberler').replaceChildren(...[...v.berberler,{ad:'',aktif:1}].map(u=>{const sil=u.id&&v.berberler.length>1?dugme('Sil',()=>berberSil(u),'tehlike'):null;
     const[a,aL]=alan(u.id?'Ad':'Yeni berber',{value:u.ad,maxLength:40}),[c,cL]=kutu('Çalışıyor',u.aktif);
-    return yap('div',{className:'ayar'},yap('div',{className:'tam'},aL),u.id?cL:yap('span'),dugme(u.id?'Kaydet':'Ekle',()=>dene(async()=>{await iste('panel/berber',{id:u.id,ad:a.value,aktif:c.checked});await ayarYenile();await ozetAl();izler={}},'Berber kaydedildi.')))}));
+    return yap('div',{className:'ayar'},yap('div',{className:'tam'},aL),u.id?cL:yap('span'),yap('div',{className:'sira'},dugme(u.id?'Kaydet':'Ekle',()=>dene(async()=>{await iste('panel/berber',{id:u.id,ad:a.value,aktif:c.checked});await ayarYenile();await ozetAl();izler={}},'Berber kaydedildi.')),sil))}));
   $('hizmetler').replaceChildren(...[...v.hizmetler,{ad:'',sure:30,fiyat:0,aktif:1}].map(h=>{
     const[a,aL]=alan(h.id?'Ad':'Yeni hizmet',{value:h.ad,maxLength:40}),[s,sL]=alan('Süre (dk)',{type:'number',value:h.sure,min:5,max:480}),[f,fL]=alan('Fiyat (TL)',{type:'number',value:h.fiyat,min:0}),[c,cL]=kutu('Açık',h.aktif);
     return yap('div',{className:'ayar hizmet'},yap('div',{className:'tam'},aL),sL,fL,cL,dugme(h.id?'Kaydet':'Ekle',()=>dene(async()=>{await iste('panel/hizmet',{id:h.id??null,ad:a.value,sure:+s.value,fiyat:+f.value,aktif:c.checked});await ayarYenile();await ozetAl();izler={}},'Hizmet kaydedildi.')))}));

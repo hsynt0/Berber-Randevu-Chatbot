@@ -312,6 +312,10 @@ class Uygulama:
         id = int(v["id"]) if v.get("id") else None
         return {"id": self.vt.berber_kaydet(v["ad"], v.get("aktif", True), id)}
 
+    def berber_sil(self, v):
+        gelecek = v.get("gelecek")
+        return self.vt.berber_sil(int(v["id"]), datetime.now(), None if gelecek is None else int(gelecek))
+
     def once_sor(self, v):
         self.vt.ayar_yaz("once_sor", "1" if v["acik"] is True else "0")
         return {"tamam": True}
@@ -365,7 +369,7 @@ class Uygulama:
 ACIK = {f"/api/{ad}": ad for ad in ("mesaj", "dokun", "bildirimler", "komut", "randevularim", "veri_sil")}
 OKUMA = {f"/api/panel/{ad}": ad for ad in ("ozet", "gun", "ayarlar", "musteriler", "gecmis", "telegram", "gunler", "rapor",
                                            "disa_aktar", "gecikme_plani", "saglik")}
-YAZMA = {f"/api/panel/{ad}": ad for ad in ("saat", "karar", "iptal", "durum", "randevu", "hizmet", "calisma", "berber",
+YAZMA = {f"/api/panel/{ad}": ad for ad in ("saat", "karar", "iptal", "durum", "randevu", "hizmet", "calisma", "berber", "berber_sil",
                                            "once_sor", "musteri", "musteri_sil", "isletme", "bilgiler", "telegram_esle",
                                            "telegram_sil", "engel", "toplu_iptal", "tasi", "gecikme", "kurallar", "izin",
                                            "izin_sil", "musteri_duzelt")}

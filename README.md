@@ -131,7 +131,7 @@ Eski bir güne dönmek için sunucuyu kapatın, `yedek/randevu/` içindeki dosya
 .\.venv\Scripts\python -m unittest
 ```
 
-202 otomatik test vardır. Testler geçici veritabanı kullanır, `randevu.db` dosyasına dokunmaz ve yapay zekânın açık olmasını gerektirmez.
+206 otomatik test vardır. Testler geçici veritabanı kullanır, `randevu.db` dosyasına dokunmaz ve yapay zekânın açık olmasını gerektirmez.
 
 ## Geliştirme durumu
 
